@@ -1,0 +1,10 @@
+.local/
+**/bin/
+**/obj/
+.vs/
+*.user
+.env
+.env.*
+*.pfx
+*.pem
+*.key

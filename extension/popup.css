@@ -1,0 +1,41 @@
+:root {
+  color-scheme: light;
+  color: #181a1c;
+  background: #fafafa;
+  font: 13px/1.5 system-ui, sans-serif;
+}
+
+body {
+  min-width: 228px;
+  max-width: 270px;
+  margin: 0;
+  padding: 16px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 17px;
+}
+
+p {
+  min-height: 20px;
+  margin: 4px 0 14px;
+  color: #57595d;
+  overflow-wrap: anywhere;
+}
+
+button {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  color: #211900;
+  background: #ffd741;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  font: 600 13px/1.4 system-ui, sans-serif;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) { background: #ffce23; }
+button:focus-visible { outline: 2px solid #524300; outline-offset: 2px; }
+button:disabled { color: #666; background: #ebebeb; cursor: default; }

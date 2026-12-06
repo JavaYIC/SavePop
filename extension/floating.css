@@ -1,0 +1,84 @@
+/* Hover animation adapted from the MIT-licensed Uiverse button credited in NOTICE.txt. */
+.download {
+  appearance: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-width: 128px;
+  height: 37px;
+  padding: 0 10px;
+  overflow: hidden;
+  pointer-events: auto;
+  cursor: pointer;
+  color: white;
+  background: hsl(49deg 98% 60%);
+  border: 2px solid #181818;
+  border-radius: 50px;
+  box-shadow: 0 2px 5px rgb(0 0 0 / 20%);
+  font: 700 16px/1 system-ui, sans-serif;
+  letter-spacing: 1px;
+  text-shadow: 2px 2px #747474;
+  transition: transform 500ms ease;
+}
+
+.download:active {
+  transform: scale(.9);
+  transition-duration: 100ms;
+}
+
+.download:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 2px;
+}
+
+.download svg, .play, .now {
+  transition: transform 500ms ease;
+}
+
+.download svg { z-index: 1; }
+
+.play { transition-delay: 300ms; }
+
+.now {
+  position: absolute;
+  left: 0;
+  z-index: 2;
+  transform: translateX(-110%);
+}
+
+.download:is(:hover, :focus-visible) svg {
+  transform: scale(3) translate(50%);
+}
+
+.download:is(:hover, :focus-visible) .now {
+  transform: translateX(10px);
+  transition-delay: 300ms;
+}
+
+.download:is(:hover, :focus-visible) .play {
+  transform: translateX(240%);
+  transition-delay: 300ms;
+}
+
+.feedback {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #201900;
+  font-size: 13px;
+  letter-spacing: 0;
+  text-shadow: none;
+}
+
+.download:is([data-state="pending"], [data-state="success"], [data-state="error"]) :is(svg, .now, .play) {
+  visibility: hidden;
+}
+
+.download:disabled { cursor: progress; }
+
+@media (prefers-reduced-motion: reduce) {
+  .download, .download * { transition: none; }
+}

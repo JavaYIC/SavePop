@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "SavePop",
+  "description": "把网页视频交给 SavePop，在桌面保存最高可用画质的 MP4。",
+  "version": "0.1.4",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxEn2dbcqLEiCxxow5JEp54hq+l9XMNnEgSDDBVQs4+LQqqLa/C8GfZt/R3hOw1HOusZHVfIEFNHDzNZe0zaoyZsGV5cOG1YpBI5hChULhpJiwTKDaTkxXeau5qYfvo0E+v4h/+aODgs6SD87K4575ASsioTl89FRDIXcEH9hnjkwEgc+Hj3Z4o7xUNYJW/1fgLj2DFei1JQPmr4hKD6KaH3i6HiLvQVAkRv2S5Wre3AdacrXUv2EZuZT/LNpt1s3YRpsssUtMuJtu7eRqIK97VsEHM9IR7wWFn1GFjYKGqu3Xs3cJX7B151N6TTZlhzfpUaIfV3szcTZuBjYgwrCEQIDAQAB",
+  "permissions": ["activeTab", "nativeMessaging"],
+  "background": { "service_worker": "background.js" },
+  "icons": {
+    "16": "icons/savepop-16.png",
+    "32": "icons/savepop-32.png",
+    "48": "icons/savepop-48.png",
+    "128": "icons/savepop-128.png"
+  },
+  "action": {
+    "default_title": "SavePop",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/savepop-16.png",
+      "32": "icons/savepop-32.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["media-target.js", "floating.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    { "resources": ["floating.css"], "matches": ["http://*/*", "https://*/*"] }
+  ]
+}

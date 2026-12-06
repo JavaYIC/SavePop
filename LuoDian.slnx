@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/LuoDian.App/LuoDian.App.csproj" />
+    <Project Path="src/LuoDian.Core/LuoDian.Core.csproj" />
+    <Project Path="src/LuoDian.Host/LuoDian.Host.csproj" />
+    <Project Path="src/LuoDian.Protocol/LuoDian.Protocol.csproj" />
+  </Folder>
+</Solution>
