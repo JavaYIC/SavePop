@@ -6,21 +6,31 @@ using System.Text.Json;
 
 namespace LuoDian.Core;
 
-internal sealed class DownloadException(string message) : Exception(message);
+internal sealed class DownloadException(string message, bool retryLater = false) : Exception(message)
+{
+    public bool RetryLater { get; } = retryLater;
+}
 
-internal sealed class VideoDownloader(string downloadsDirectory, string toolsDirectory)
+internal sealed class VideoDownloader(string toolsDirectory)
 {
     private const string TitlePrefix = "LUODIAN_TITLE:";
     private const string FilePrefix = "LUODIAN_FILE:";
     private const string ProgressPrefix = "LUODIAN_PROGRESS:";
+    private const string PostProcessPrefix = "LUODIAN_POSTPROCESS:";
     private const string YouTubeFragmentConcurrency = "8";
-    private static readonly string[] SelectionArguments =
-    [
-        "--ignore-config", "--no-plugin-dirs", "--no-playlist", "--no-colors",
-        "--socket-timeout", "15", "--extractor-retries", "1", "--retries", "2",
-        "--format", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]",
-        "--format-sort", "res,fps,vbr,abr", "--format-sort-force"
-    ];
+
+    private static string[] GetSelectionArguments(int? maximumVideoHeight)
+    {
+        var heightFilter = maximumVideoHeight is { } height
+            ? FormattableString.Invariant($"[height<={height}]") : "";
+        return
+        [
+            "--ignore-config", "--no-plugin-dirs", "--no-playlist", "--no-colors",
+            "--socket-timeout", "15", "--extractor-retries", "1", "--retries", "2",
+            "--format", $"bv*[ext=mp4]{heightFilter}+ba[ext=m4a]/b[ext=mp4]{heightFilter}",
+            "--format-sort", "res,fps,vbr,abr", "--format-sort-force"
+        ];
+    }
 
     public string? MissingTools(Uri source) =>
         DirectMp4Downloader.IsDirectLink(source) ? null : MissingVideoTools();
@@ -30,20 +40,43 @@ internal sealed class VideoDownloader(string downloadsDirectory, string toolsDir
         : FindTool("ffmpeg.exe") is null ? "未找到 FFmpeg，请将它放入 SavePop 的 tools 文件夹。"
         : null;
 
-    public async Task<string> DownloadAsync(Uri source, Guid id, Action<string> updateTitle,
-        Action<double> updateProgress, CancellationToken cancellationToken)
+    public async Task<string> DownloadAsync(Uri source, Guid id, DownloadPreferences preferences,
+        Action<string> updateTitle, Action<DownloadProgress> updateProgress, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var work = Path.Combine(downloadsDirectory, ".luodian-work", id.ToString("N"));
-        Directory.CreateDirectory(work);
+        var downloadsDirectory = preferences.DownloadsDirectory;
+        var scratch = Path.Combine(downloadsDirectory, ".luodian-work");
+        var jobDirectory = Path.Combine(scratch, id.ToString("N"));
+        var directWork = DirectMp4Downloader.IsDirectLink(source) ? Path.Combine(jobDirectory, "direct") : null;
+        // A retry can follow a crash. Only the validated direct MP4 checkpoint is reusable.
+        var work = Path.Combine(jobDirectory, Path.GetRandomFileName());
+        CreateScratchDirectory(scratch);
+        CreateScratchDirectory(jobDirectory);
+        if (directWork is not null)
+            CreateScratchDirectory(directWork);
+        bool completed = false;
+
+        string? Publish(string directory, string? path)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var result = SaveResult(downloadsDirectory, directory, path, cancellationToken);
+            completed = result is not null;
+            return result;
+        }
+
+        string Complete(string directory, string? path) =>
+            Publish(directory, path) ?? throw new DownloadException("未找到完整的 MP4 视频，请重试。");
+
         try
         {
-            if (DirectMp4Downloader.IsDirectLink(source)
-                && await DirectMp4Downloader.TryDownloadAsync(source, work, updateTitle, updateProgress,
-                    cancellationToken).ConfigureAwait(false) is { } directFile)
+            if (directWork is not null)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                return SaveResult(work, directFile);
+                DirectMp4Downloader.CleanupWorkForRetry(directWork);
+                if (await DirectMp4Downloader.TryDownloadAsync(source, directWork, updateTitle, updateProgress,
+                    cancellationToken).ConfigureAwait(false) is { } directFile)
+                {
+                    return Complete(directWork, directFile);
+                }
             }
 
             var ytDlp = FindTool("yt-dlp.exe");
@@ -51,16 +84,18 @@ internal sealed class VideoDownloader(string downloadsDirectory, string toolsDir
             if (ytDlp is null || ffmpeg is null)
                 throw new DownloadException(MissingVideoTools() ?? "视频工具不可用。");
 
+            CreateScratchDirectory(work);
+            var selectionArguments = GetSelectionArguments(preferences.MaximumVideoHeight);
             if (BilibiliDownloader.IsVideoPage(source) &&
-                await BilibiliDownloader.TryDownloadAsync(source, ytDlp, ffmpeg, SelectionArguments,
+                await BilibiliDownloader.TryDownloadAsync(source, ytDlp, ffmpeg, selectionArguments,
                     work, updateTitle, updateProgress, cancellationToken).ConfigureAwait(false) is { } fastFile
-                && ContainsMp4Video(fastFile))
+                && Publish(work, fastFile) is { } published)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                return SaveResult(work, fastFile);
+                return published;
             }
 
-            var info = CreateToolStartInfo(ytDlp, work, SelectionArguments);
+            updateProgress(new(DownloadStatus.Preparing));
+            var info = CreateToolStartInfo(ytDlp, work, selectionArguments);
             foreach (var argument in new[]
             {
                 "--no-simulate", "--newline", "--progress", "--progress-delta", "0.25", "--windows-filenames",
@@ -71,6 +106,8 @@ internal sealed class VideoDownloader(string downloadsDirectory, string toolsDir
                 "--print", "after_move:" + FilePrefix + "%(filepath)j",
                 "--progress-template", "download:" + ProgressPrefix
                     + "%(progress.downloaded_bytes)s:%(progress.total_bytes,progress.total_bytes_estimate)s"
+                    + ":%(progress.speed)s:%(progress.eta)s:%(info.vcodec)s",
+                "--progress-template", "postprocess:" + PostProcessPrefix + "%(progress.postprocessor)s"
             })
             {
                 info.ArgumentList.Add(argument);
@@ -93,6 +130,31 @@ internal sealed class VideoDownloader(string downloadsDirectory, string toolsDir
 
             string? produced = null;
             string? diagnostic = null;
+            var progressGate = new object();
+            bool postProcessing = false;
+
+            void ReportToolProgress(string line)
+            {
+                lock (progressGate)
+                {
+                    if (line.StartsWith(PostProcessPrefix, StringComparison.Ordinal))
+                    {
+                        var processor = line[PostProcessPrefix.Length..].Trim();
+                        if (processor is "Merger" or "FFmpegMerger" or "VideoRemuxer" or "FFmpegVideoRemuxer")
+                        {
+                            postProcessing = true;
+                            updateProgress(new(DownloadStatus.Merging, Detail: processor.Contains("Remuxer", StringComparison.Ordinal)
+                                ? "正在封装 MP4" : "正在合并音视频"));
+                        }
+                    }
+                    else if (!postProcessing && line.StartsWith(ProgressPrefix, StringComparison.Ordinal) &&
+                        ReadToolProgress(line[ProgressPrefix.Length..]) is { } progress)
+                    {
+                        updateProgress(progress);
+                    }
+                }
+            }
+
             int exitCode = await RunToolAsync(info, line =>
             {
                 if (line.StartsWith(TitlePrefix, StringComparison.Ordinal))
@@ -104,28 +166,71 @@ internal sealed class VideoDownloader(string downloadsDirectory, string toolsDir
                 {
                     produced = ReadJsonString(line[FilePrefix.Length..]);
                 }
-                else if (line.StartsWith(ProgressPrefix, StringComparison.Ordinal))
+                else
                 {
-                    var lengths = line[ProgressPrefix.Length..].Split(':', 2);
-                    if (lengths.Length == 2
-                        && long.TryParse(lengths[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var got)
-                        && long.TryParse(lengths[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var total)
-                        && total > 0)
-                    {
-                        updateProgress(Math.Clamp(100.0 * got / total, 0, 99));
-                    }
+                    ReportToolProgress(line);
                 }
-            }, line => diagnostic = ErrorHint(line) ?? diagnostic, cancellationToken).ConfigureAwait(false);
+            }, line =>
+            {
+                ReportToolProgress(line);
+                diagnostic = ErrorHint(line, preferences.MaximumVideoHeight) ?? diagnostic;
+            }, cancellationToken).ConfigureAwait(false);
             if (exitCode != 0)
                 throw new DownloadException(diagnostic ?? $"视频下载失败（退出代码 {exitCode}）。");
 
-            return SaveResult(work, produced);
+            return Complete(work, produced);
         }
         finally
         {
-            try { Directory.Delete(work, recursive: true); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            if (Directory.Exists(work))
+                TryDeleteDirectory(work, recursive: true);
+            if (directWork is not null)
+            {
+                if (!completed)
+                    DirectMp4Downloader.CleanupWorkForRetry(directWork);
+                TryDeleteDirectory(directWork, recursive: completed);
+            }
+            TryDeleteDirectory(jobDirectory, recursive: false);
         }
+    }
+
+    private static DownloadProgress? ReadToolProgress(string line)
+    {
+        var values = line.Split(':', 5);
+        if (values.Length != 5)
+            return null;
+
+        static double? ReadNumber(string value) =>
+            double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
+            && double.IsFinite(number) && number >= 0 ? number : null;
+
+        var received = ReadNumber(values[0]);
+        var total = ReadNumber(values[1]);
+        var speed = ReadNumber(values[2]);
+        var eta = ReadNumber(values[3]);
+        if (eta is null && total > received && speed is > 0)
+            eta = (total - received) / speed;
+        double? percent = received is { } bytes && total is > 0
+            ? Math.Clamp(100 * (bytes / total.Value), 0, 99) : null;
+        var remaining = eta is > 0 and < 31536000 ? TimeSpan.FromSeconds(eta.Value) : (TimeSpan?)null;
+        return new(DownloadStatus.Downloading, percent, speed is > 0 ? speed : null, remaining,
+            values[4] == "none" ? "正在下载音频" : "正在下载视频");
+    }
+
+    private static void CreateScratchDirectory(string path)
+    {
+        if (Directory.CreateDirectory(path).Attributes.HasFlag(FileAttributes.ReparsePoint))
+            throw new DownloadException("临时目录已被重定向，请更换下载目录后重试。");
+    }
+
+    private static void TryDeleteDirectory(string directory, bool recursive)
+    {
+        try
+        {
+            if (!File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))
+                Directory.Delete(directory, recursive);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
     private static bool IsYouTube(Uri source) =>
@@ -156,12 +261,30 @@ internal sealed class VideoDownloader(string downloadsDirectory, string toolsDir
     {
         token.ThrowIfCancellationRequested();
         using var process = Process.Start(info) ?? throw new DownloadException("无法启动视频工具。");
-        using var killOnCancel = token.Register(() =>
+        void StopTool()
         {
             try { process.Kill(entireProcessTree: true); }
             catch (Exception error) when (error is InvalidOperationException
-                or System.ComponentModel.Win32Exception) { }
-        });
+                or System.ComponentModel.Win32Exception or AggregateException)
+            { }
+        }
+
+        // A failed callback must not leave the child blocked on a full stdout/stderr pipe.
+        async Task ReadLinesAsync(StreamReader reader, Action<string> handle)
+        {
+            try
+            {
+                while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
+                    handle(line);
+            }
+            catch
+            {
+                StopTool();
+                throw;
+            }
+        }
+
+        using var killOnCancel = token.Register(StopTool);
         await Task.WhenAll(process.WaitForExitAsync(),
             ReadLinesAsync(process.StandardOutput, stdout),
             ReadLinesAsync(process.StandardError, stderr)).ConfigureAwait(false);
@@ -169,7 +292,7 @@ internal sealed class VideoDownloader(string downloadsDirectory, string toolsDir
         return process.ExitCode;
     }
 
-    private string SaveResult(string work, string? produced)
+    private static string? SaveResult(string downloadsDirectory, string work, string? produced, CancellationToken token)
     {
         if (string.IsNullOrWhiteSpace(produced))
             throw new DownloadException("视频工具没有返回已完成的文件。");
@@ -178,14 +301,16 @@ internal sealed class VideoDownloader(string downloadsDirectory, string toolsDir
         var safePrefix = Path.GetFullPath(work).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         if (!path.StartsWith(safePrefix, StringComparison.OrdinalIgnoreCase)
             || !Path.GetExtension(path).Equals(".mp4", StringComparison.OrdinalIgnoreCase)
-            || !File.Exists(path) || !ContainsMp4Video(path))
+            || !File.Exists(path) || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)
+            || !ContainsMp4Video(path, token))
         {
-            throw new DownloadException("没有找到可保存的 MP4 文件。");
+            return null;
         }
 
         var stem = Path.GetFileNameWithoutExtension(path);
         for (var number = 1; ; number++)
         {
+            token.ThrowIfCancellationRequested();
             var filename = number == 1 ? stem + ".mp4" : $"{stem} ({number}).mp4";
             var destination = Path.GetFullPath(Path.Combine(downloadsDirectory, filename));
             try
@@ -200,43 +325,80 @@ internal sealed class VideoDownloader(string downloadsDirectory, string toolsDir
         }
     }
 
-    private static bool ContainsMp4Video(string path)
+    private static bool ContainsMp4Video(string path, CancellationToken token)
     {
-        // A URL or server-provided MIME type is not enough to identify a saved video.
-        // Inspect top-level ISO BMFF boxes without reading the contents of the media data.
+        // Both audio-only and video MP4s have moov and mdat. Check the track's handler
+        // and all top-level boundaries, including fragments after the first mdat.
         using var file = File.OpenRead(path);
         long length = file.Length;
-        bool hasMovie = false;
+        bool hasVideo = false;
         bool hasMedia = false;
         Span<byte> header = stackalloc byte[8];
-        Span<byte> extendedSize = stackalloc byte[8];
-        while (length - file.Position >= header.Length)
+        while (file.Position < length)
         {
-            long start = file.Position;
-            file.ReadExactly(header);
-            ulong size = BinaryPrimitives.ReadUInt32BigEndian(header[..4]);
-            if (size == 1)
-            {
-                if (length - file.Position < extendedSize.Length)
-                    return false;
-                file.ReadExactly(extendedSize);
-                size = BinaryPrimitives.ReadUInt64BigEndian(extendedSize);
-            }
-            else if (size == 0)
-            {
-                size = (ulong)(length - start);
-            }
-            if (size < (ulong)(file.Position - start) || size > (ulong)(length - start))
+            token.ThrowIfCancellationRequested();
+            if (!ReadBox(file, length, header, out var end))
                 return false;
+            if (header[4..].SequenceEqual("moov"u8))
+                hasVideo |= HasVideoHandler(file, end, "trakmdiahdlr"u8, token);
+            if (header[4..].SequenceEqual("mdat"u8) && end > file.Position)
+                hasMedia = true;
+            file.Position = end;
+        }
+        return hasVideo && hasMedia;
+    }
 
-            bool containsData = size > (ulong)(file.Position - start);
-            hasMovie |= containsData && header[4..].SequenceEqual("moov"u8);
-            hasMedia |= containsData && header[4..].SequenceEqual("mdat"u8);
-            if (hasMovie && hasMedia)
-                return true;
-            file.Position = start + (long)size;
+    // Walk only moov/trak/mdia/hdlr. The fixed path bounds recursion to three levels.
+    private static bool HasVideoHandler(Stream file, long limit, ReadOnlySpan<byte> path, CancellationToken token)
+    {
+        Span<byte> header = stackalloc byte[8];
+        Span<byte> handler = stackalloc byte[12];
+        while (file.Position < limit)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!ReadBox(file, limit, header, out var end))
+                return false;
+            if (header[4..].SequenceEqual(path[..4]))
+            {
+                if (path.Length > 4)
+                {
+                    if (HasVideoHandler(file, end, path[4..], token))
+                        return true;
+                }
+                else if (end - file.Position >= handler.Length)
+                {
+                    file.ReadExactly(handler);
+                    if (handler[8..].SequenceEqual("vide"u8))
+                        return true;
+                }
+            }
+            file.Position = end;
         }
         return false;
+    }
+
+    private static bool ReadBox(Stream file, long limit, Span<byte> header, out long end)
+    {
+        end = limit;
+        long start = file.Position;
+        if (limit - start < header.Length)
+            return false;
+        file.ReadExactly(header);
+        ulong size = BinaryPrimitives.ReadUInt32BigEndian(header[..4]);
+        if (size == 0)
+            return true;
+        if (size == 1)
+        {
+            Span<byte> extended = stackalloc byte[8];
+            if (limit - file.Position < extended.Length)
+                return false;
+            file.ReadExactly(extended);
+            size = BinaryPrimitives.ReadUInt64BigEndian(extended);
+        }
+        if (size < (ulong)(file.Position - start) || size > (ulong)(limit - start))
+            return false;
+        end = start + (long)size;
+        return true;
     }
 
     private string? FindTool(string filename)
@@ -256,19 +418,13 @@ internal sealed class VideoDownloader(string downloadsDirectory, string toolsDir
         return null;
     }
 
-    private static async Task ReadLinesAsync(StreamReader reader, Action<string> handle)
-    {
-        while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
-            handle(line);
-    }
-
     private static string? ReadJsonString(string value)
     {
         try { return JsonSerializer.Deserialize<string>(value); }
         catch (JsonException) { return null; }
     }
 
-    private static string? ErrorHint(string line)
+    private static string? ErrorHint(string line, int? maximumVideoHeight)
     {
         if (!line.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase))
             return null;
@@ -279,7 +435,8 @@ internal sealed class VideoDownloader(string downloadsDirectory, string toolsDir
             return "网站要求登录或验证。可先试一条无需登录的公开视频。";
         if (line.Contains("requested format is not available", StringComparison.OrdinalIgnoreCase)
             || line.Contains("no video formats", StringComparison.OrdinalIgnoreCase))
-            return "此地址没有提供可下载的 MP4 格式。";
+            return maximumVideoHeight is { } height ? $"此地址没有提供 {height}p 或更低画质的可下载 MP4。"
+                : "此地址没有提供可下载的 MP4 格式。";
         if (line.Contains("unsupported url", StringComparison.OrdinalIgnoreCase))
             return "未识别到视频，请打开视频详情页后再试。";
         if (line.Contains("timed out", StringComparison.OrdinalIgnoreCase)

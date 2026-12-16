@@ -13,7 +13,7 @@ internal static class BilibiliDownloader
 
     public static async Task<string?> TryDownloadAsync(Uri source, string ytDlp, string ffmpeg,
         IReadOnlyList<string> selectionArguments, string work, Action<string> updateTitle,
-        Action<double> updateProgress, CancellationToken token)
+        Action<DownloadProgress> updateProgress, CancellationToken token)
     {
         var extract = VideoDownloader.CreateToolStartInfo(ytDlp, work,
             [.. selectionArguments, "--dump-single-json", "--", source.AbsoluteUri]);
@@ -30,14 +30,27 @@ internal static class BilibiliDownloader
         {
             using var transfers = CancellationTokenSource.CreateLinkedTokenSource(token);
             var referer = new Uri(source.GetLeftPart(UriPartial.Path));
-            var progress = new double[2];
-            void Report(int track, double value)
+            var progress = new DownloadProgress?[2];
+            void Report(int track, DownloadProgress value)
             {
                 lock (progress)
                 {
-                    progress[track] = Math.Max(progress[track], value);
-                    // Reserve the final percentage for muxing the two streams.
-                    updateProgress((progress[0] + progress[1]) * 0.49);
+                    progress[track] = value;
+                    var percent = (progress[0], progress[1]) switch
+                    {
+                        ({ Percent: { } video, TotalBytes: > 0 and var videoSize },
+                            { Percent: { } audio, TotalBytes: > 0 and var audioSize }) =>
+                            Math.Min((video * videoSize + audio * audioSize) / ((double)videoSize + audioSize), 99),
+                        _ => (double?)null
+                    };
+                    var speed = (progress[0]?.BytesPerSecond ?? 0) + (progress[1]?.BytesPerSecond ?? 0);
+                    var remaining = (TimeLeft(progress[0]), TimeLeft(progress[1])) switch
+                    {
+                        ({ } video, { } audio) => video > audio ? video : audio,
+                        _ => (TimeSpan?)null
+                    };
+                    updateProgress(new(DownloadStatus.Downloading, percent, speed > 0 ? speed : null,
+                        remaining > TimeSpan.Zero ? remaining : null, "正在下载音视频"));
                 }
             }
 
@@ -45,13 +58,14 @@ internal static class BilibiliDownloader
                 DownloadTrackAsync(media.Video, referer, staging, "video.m4s", 6, value => Report(0, value), transfers),
                 DownloadTrackAsync(media.Audio, referer, staging, "audio.m4s", 2, value => Report(1, value), transfers));
         }
-        catch (DownloadException)
+        catch (DownloadException error) when (!error.RetryLater)
         {
             token.ThrowIfCancellationRequested();
             return null;
         }
 
         string output = Path.Combine(staging, DirectMp4Downloader.GetMp4FileName(media.Title));
+        updateProgress(new(DownloadStatus.Merging, Detail: "正在合并音视频"));
         var mux = VideoDownloader.CreateToolStartInfo(ffmpeg, staging,
             ["-nostdin", "-hide_banner", "-loglevel", "error", "-i", inputs[0], "-i", inputs[1],
              "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", output]);
@@ -59,8 +73,11 @@ internal static class BilibiliDownloader
         return exitCode == 0 && File.Exists(output) ? output : null;
     }
 
+    private static TimeSpan? TimeLeft(DownloadProgress? progress) =>
+        progress is { Percent: >= 100 } ? TimeSpan.Zero : progress?.EstimatedRemaining;
+
     private static async Task<string> DownloadTrackAsync(Track track, Uri referer, string staging,
-        string fileName, int ranges, Action<double> updateProgress, CancellationTokenSource transfers)
+        string fileName, int ranges, Action<DownloadProgress> updateProgress, CancellationTokenSource transfers)
     {
         try
         {
@@ -68,7 +85,7 @@ internal static class BilibiliDownloader
                 track.UserAgent, staging, fileName, ranges, updateProgress, transfers.Token);
             if (file is null)
                 throw new DownloadException("B 站未返回可用的音视频分轨。");
-            updateProgress(100);
+            updateProgress(new(DownloadStatus.Downloading, 100, TotalBytes: new FileInfo(file).Length));
             return file;
         }
         catch

@@ -12,6 +12,7 @@ public partial class App : Application
     private bool ownsMutex;
     private DownloadQueue? queue;
     private PipeServer? pipe;
+    private bool shuttingDown;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -36,14 +37,16 @@ public partial class App : Application
 
             var data = DirectoryOverride("LUODIAN_DATA_DIR",
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LuoDian"));
-            var downloads = DirectoryOverride("LUODIAN_DOWNLOADS_DIR", Path.Combine(DownloadsFolder(), "LuoDian"));
             var tools = DirectoryOverride("LUODIAN_TOOLS_DIR", Path.Combine(AppContext.BaseDirectory, "tools"));
-            Directory.CreateDirectory(data);
-            Directory.CreateDirectory(downloads);
+            var settings = new SavePopSettingsStore(data, Path.Combine(DownloadsFolder(), "LuoDian"),
+                Environment.GetEnvironmentVariable("LUODIAN_DOWNLOADS_DIR"));
 
-            queue = new DownloadQueue(data, downloads, tools);
+            queue = new DownloadQueue(data, settings.Current.DownloadsDirectory, tools);
+            queue.UpdatePreferences(new DownloadPreferences(
+                settings.Current.DownloadsDirectory, settings.Current.MaximumVideoHeight,
+                settings.Current.MaximumConcurrentDownloads));
             pipe = new PipeServer(queue);
-            var window = new MainWindow(queue, downloads);
+            var window = new MainWindow(queue, settings);
             MainWindow = window;
             window.Closed += OnWindowClosed;
             window.Show();
@@ -86,7 +89,8 @@ public partial class App : Application
             File.Move(temporary, path);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
-            or NotSupportedException) { }
+            or NotSupportedException)
+        { }
     }
 
     private static string DirectoryOverride(string name, string defaultPath)
@@ -118,27 +122,28 @@ public partial class App : Application
 
     private async void CloseApplication()
     {
+        if (shuttingDown)
+            return;
+        shuttingDown = true;
         try
-        {
-            if (pipe is not null)
-            {
-                await pipe.DisposeAsync();
-            }
-        }
-        finally
         {
             try
             {
-                if (queue is not null)
-                {
-                    await queue.DisposeAsync();
-                }
+                if (pipe is not null)
+                    await pipe.DisposeAsync();
             }
             finally
             {
-                Shutdown();
+                if (queue is not null)
+                    await queue.DisposeAsync();
             }
         }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException)
+        {
+            MessageBox.Show("关闭过程中连接或文件写入中断，请在下次启动时核对下载记录。", "SavePop",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally { Shutdown(); }
     }
 
     protected override void OnExit(ExitEventArgs e)

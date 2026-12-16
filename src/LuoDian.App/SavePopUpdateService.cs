@@ -107,7 +107,7 @@ internal sealed class SavePopUpdateService(string repository, string installDire
         }
     }
 
-    private SavePopUpdate? FindUpdate(JsonElement release, Version currentVersion)
+    internal SavePopUpdate? FindUpdate(JsonElement release, Version currentVersion)
     {
         if (release.ValueKind != JsonValueKind.Object ||
             !release.TryGetProperty("draft", out var draft) || draft.ValueKind != JsonValueKind.False ||
@@ -183,7 +183,9 @@ internal sealed class SavePopUpdateService(string repository, string installDire
                 {
                     throw new HttpRequestException("GitHub 没有返回更新包。", null, response.StatusCode);
                 }
-                uri = new Uri(uri, location);
+                if (!Uri.TryCreate(uri, location, out var next))
+                    throw new InvalidDataException("更新服务器返回的地址无效。");
+                uri = next;
             }
         }
 

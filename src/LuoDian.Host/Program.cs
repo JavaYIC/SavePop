@@ -24,8 +24,7 @@ internal static class Program
                 return 0;
             }
 
-            var request = JsonSerializer.Deserialize<Request>(data, Json);
-            reply = await HandleAsync(request);
+            reply = await HandleAsync(data);
         }
         catch (JsonException)
         {
@@ -59,35 +58,26 @@ internal static class Program
         }
     }
 
-    private static async Task<Reply> HandleAsync(Request? request)
+    private static async Task<Reply> HandleAsync(byte[] data)
     {
+        var request = JsonSerializer.Deserialize<BridgeRequest>(data, Json);
         if (request?.Action == "ping")
         {
             return File.Exists(AppPath)
                 ? new Reply(true)
-                : new Reply(false, "找不到 SavePop 桌面端，请重新运行构建脚本。");
+                : new Reply(false, "找不到 SavePop 桌面端，请检查安装目录。");
         }
 
-        if (request?.Action != "download"
-            || request.Url is not { Length: > 0 and <= 8_192 }
-            || !Uri.TryCreate(request.Url, UriKind.Absolute, out Uri? uri)
-            || uri.Scheme is not ("http" or "https")
-            || uri.UserInfo.Length != 0
-            || string.IsNullOrEmpty(uri.Host))
+        if (request?.Action != "download" || BridgeFrames.ReadSource(request.Url) is null)
         {
             return new Reply(false, "请选择有效的 HTTP 或 HTTPS 视频地址。");
         }
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         await using NamedPipeClientStream pipe = await ConnectAsync(timeout.Token);
-        string? title = request.Title?.Trim();
-        if (title?.Length > 512)
-        {
-            title = title[..512];
-        }
-
-        var command = request with { Title = title };
-        await BridgeFrames.WriteAsync(pipe, JsonSerializer.SerializeToUtf8Bytes(command, Json), timeout.Token);
+        // Both ends deserialize the same contract. Encoding again can expand query
+        // separators into JSON escapes and push a valid request past the frame limit.
+        await BridgeFrames.WriteAsync(pipe, data, timeout.Token);
         byte[]? response = await BridgeFrames.ReadAsync(pipe, timeout.Token);
         return response is not null && JsonSerializer.Deserialize<Reply>(response, Json) is { } reply
             ? reply
@@ -129,8 +119,6 @@ internal static class Program
             throw;
         }
     }
-
-    private sealed record Request(string? Action, string? Url, string? Title);
 
     private sealed record Reply(bool Ok, string? Error = null);
 }

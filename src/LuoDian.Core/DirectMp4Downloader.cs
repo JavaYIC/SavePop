@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace LuoDian.Core;
@@ -13,6 +15,7 @@ internal static class DirectMp4Downloader
     private const int MaximumRanges = 8;
     private const int MinimumRangeSize = 256 * 1024;
     private const int BufferSize = 128 * 1024;
+    private const int CheckpointInterval = 4 * 1024 * 1024;
     private const int HeaderSize = 16;
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(15);
     private static readonly HttpClient Client = new(new SocketsHttpHandler
@@ -31,7 +34,7 @@ internal static class DirectMp4Downloader
         source.AbsolutePath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase);
 
     public static async Task<string?> TryDownloadAsync(Uri source, string work,
-        Action<string> updateTitle, Action<double> updateProgress, CancellationToken token)
+        Action<string> updateTitle, Action<DownloadProgress> updateProgress, CancellationToken token)
     {
         return IsDirectLink(source)
             ? await TryTransferAsync(new(source, MaximumRanges), work, updateTitle, updateProgress, token)
@@ -39,25 +42,37 @@ internal static class DirectMp4Downloader
     }
 
     internal static Task<string?> TryDownloadTrackAsync(Uri source, Uri referer, string? userAgent,
-        string work, string fileName, int ranges, Action<double> updateProgress, CancellationToken token) =>
+        string work, string fileName, int ranges, Action<DownloadProgress> updateProgress, CancellationToken token) =>
         TryTransferAsync(new(source, ranges, fileName, referer, userAgent), work, _ => { }, updateProgress, token);
 
+    internal static void CleanupWorkForRetry(string work) => Mp4ResumeCheckpoint.CleanupWorkForRetry(work);
+
     private static async Task<string?> TryTransferAsync(MediaSource source, string work,
-        Action<string> updateTitle, Action<double> updateProgress, CancellationToken token)
+        Action<string> updateTitle, Action<DownloadProgress> updateProgress, CancellationToken token)
     {
+        bool keepCheckpoint = source.FileName is null;
         ParallelSource? parallel = null;
         using (var probe = await SendAsync(source, source.Url, new RangeHeaderValue(0, 0), null, token))
         {
             if (probe.StatusCode == HttpStatusCode.OK)
+            {
+                if (keepCheckpoint)
+                    Mp4ResumeCheckpoint.Discard(work);
                 return await SaveWholeAsync(probe, source, work, updateTitle, updateProgress, token);
+            }
 
             if (probe.StatusCode == HttpStatusCode.PartialContent)
             {
                 if (!CouldBeMedia(probe))
+                {
+                    if (keepCheckpoint)
+                        Mp4ResumeCheckpoint.Discard(work);
                     return null;
+                }
 
                 var size = probe.Content.Headers.ContentRange?.Length;
-                if (size is >= 2 * MinimumRangeSize && MatchesRange(probe, 0, 0, size.Value) &&
+                if (size is > 0 && (keepCheckpoint || size >= 2 * MinimumRangeSize) &&
+                    MatchesRange(probe, 0, 0, size.Value) &&
                     GetValidator(probe) is { } validator && await CheckProbeByteAsync(probe, token))
                 {
                     parallel = new ParallelSource(source, probe.RequestMessage?.RequestUri ?? source.Url,
@@ -73,23 +88,46 @@ internal static class DirectMp4Downloader
 
         if (parallel is not null)
         {
-            string staging = Path.Combine(work, parallel.FileName + ".part");
+            int count = (int)Math.Clamp(parallel.Length / MinimumRangeSize, 1, source.Ranges);
+            var checkpoint = keepCheckpoint
+                ? Mp4ResumeCheckpoint.Open(work, GetFingerprint(parallel, count), parallel.Length, count)
+                : null;
+            string staging = checkpoint?.PartPath ?? Path.Combine(work, parallel.FileName + ".part");
             updateTitle(Path.GetFileNameWithoutExtension(parallel.FileName));
-            if (await TrySaveRangesAsync(parallel, staging, updateProgress, token))
+            var result = await TrySaveRangesAsync(parallel, staging, checkpoint, count, updateProgress, token);
+            if (result == RangeResult.Completed)
             {
                 token.ThrowIfCancellationRequested();
-                string result = Path.Combine(work, parallel.FileName);
-                File.Move(staging, result);
-                return result;
+                string file = Path.Combine(work, parallel.FileName);
+                File.Move(staging, file);
+                if (keepCheckpoint)
+                    Mp4ResumeCheckpoint.Discard(work);
+                return file;
             }
 
-            File.Delete(staging);
+            if (!keepCheckpoint)
+                File.Delete(staging);
+            else if (result == RangeResult.Rejected)
+                Mp4ResumeCheckpoint.Discard(work);
+        }
+        else if (keepCheckpoint)
+        {
+            Mp4ResumeCheckpoint.Discard(work);
         }
 
         using var whole = await SendAsync(source, source.Url, null, null, token);
         if (whole.StatusCode != HttpStatusCode.OK)
             throw UnexpectedStatus(whole);
-        return await SaveWholeAsync(whole, source, work, updateTitle, updateProgress, token);
+        var fallback = await SaveWholeAsync(whole, source, work, updateTitle, updateProgress, token);
+        if (fallback is not null && keepCheckpoint)
+            Mp4ResumeCheckpoint.Discard(work);
+        return fallback;
+    }
+
+    private static string GetFingerprint(ParallelSource source, int count)
+    {
+        var identity = FormattableString.Invariant($"{source.Media.Url.AbsoluteUri}\n{source.Url.AbsoluteUri}\n{source.Validator}\n{source.Length}\n{count}");
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
     }
 
     private static async Task<HttpResponseMessage> SendAsync(MediaSource source, Uri url,
@@ -135,64 +173,110 @@ internal static class DirectMp4Downloader
         }
     }
 
-    private static async Task<bool> TrySaveRangesAsync(ParallelSource source, string staging,
-        Action<double> updateProgress, CancellationToken token)
+    private static async Task<RangeResult> TrySaveRangesAsync(ParallelSource source, string staging,
+        Mp4ResumeCheckpoint? checkpoint, int count, Action<DownloadProgress> updateProgress, CancellationToken token)
     {
-        int count = (int)Math.Min(source.Media.Ranges, source.Length / MinimumRangeSize);
         long span = source.Length / count;
-        using var output = File.OpenHandle(staging, FileMode.CreateNew, FileAccess.ReadWrite,
-            FileShare.None, FileOptions.Asynchronous | FileOptions.RandomAccess);
+        using var output = File.OpenHandle(staging, checkpoint?.Resuming == true ? FileMode.Open : FileMode.CreateNew,
+            FileAccess.ReadWrite, FileShare.None, FileOptions.Asynchronous | FileOptions.RandomAccess);
         using var siblings = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var progress = new TransferProgress(source.Length, updateProgress);
-        var tasks = new Task[count];
-        for (int index = 0; index < count; index++)
-        {
-            long start = index * span;
-            long end = index == count - 1 ? source.Length - 1 : start + span - 1;
-            tasks[index] = SaveRangeAsync(source, output, start, end, progress, siblings);
-        }
-
-        var all = Task.WhenAll(tasks);
+        var hashes = new IncrementalHash?[count];
+        var restored = new long[count];
         try
         {
-            await all;
-        }
-        catch
-        {
-            token.ThrowIfCancellationRequested();
-            // A local write error must reach the queue instead of triggering a second transfer.
-            var localFailure = all.Exception?.Flatten().InnerExceptions
-                .FirstOrDefault(error => error is not DownloadException);
-            if (localFailure is not null)
-                ExceptionDispatchInfo.Throw(localFailure);
-            return false;
-        }
+            if (checkpoint is not null)
+            {
+                for (int index = 0; index < count; index++)
+                {
+                    var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    hashes[index] = hash;
+                    restored[index] = await checkpoint.RestoreAsync(output, index, index * span, hash, token);
+                }
+            }
 
-        var header = new byte[HeaderSize];
-        return RandomAccess.GetLength(output) == source.Length &&
-            await RandomAccess.ReadAsync(output, header, 0, token) == header.Length &&
-            HasMp4Header(header, source.Length);
+            var progress = new TransferProgress(source.Length, updateProgress, restored.Sum());
+            var tasks = new Task[count];
+            for (int index = 0; index < count; index++)
+            {
+                long start = index * span;
+                long end = index == count - 1 ? source.Length - 1 : start + span - 1;
+                tasks[index] = SaveRangeAsync(source, output, start, end, restored[index], checkpoint,
+                    index, hashes[index], progress, siblings);
+            }
+
+            var all = Task.WhenAll(tasks);
+            try
+            {
+                await all;
+            }
+            catch
+            {
+                var errors = all.Exception?.Flatten().InnerExceptions;
+                bool rejected = errors?.Any(error => error is RangeRejectedException) == true;
+                if (rejected)
+                    checkpoint?.Invalidate();
+                else
+                    checkpoint?.Flush(output);
+
+                token.ThrowIfCancellationRequested();
+                // Never restart the whole transfer after a disk error or a server request to back off.
+                var fatal = errors?.FirstOrDefault(error =>
+                    error is not (DownloadException { RetryLater: false } or RangeRejectedException));
+                if (fatal is not null)
+                    ExceptionDispatchInfo.Throw(fatal);
+                return rejected ? RangeResult.Rejected : RangeResult.Interrupted;
+            }
+
+            // Keep a completed set of ranges if the caller cancels before publishing the finished file.
+            checkpoint?.Flush(output);
+            var header = new byte[HeaderSize];
+            if (RandomAccess.GetLength(output) != source.Length ||
+                await RandomAccess.ReadAsync(output, header, 0, token) != header.Length ||
+                !HasMp4Header(header, source.Length))
+                return RangeResult.Rejected;
+
+            return RangeResult.Completed;
+        }
+        finally
+        {
+            foreach (var hash in hashes)
+                hash?.Dispose();
+        }
     }
 
     private static async Task SaveRangeAsync(ParallelSource source, SafeFileHandle output,
-        long start, long end, TransferProgress progress, CancellationTokenSource siblings)
+        long start, long end, long restored, Mp4ResumeCheckpoint? checkpoint, int index, IncrementalHash? hash,
+        TransferProgress progress, CancellationTokenSource siblings)
     {
+        long position = start + restored;
+        if (position > end)
+            return;
+
         var buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
         var token = siblings.Token;
-        try
+        long captured = position;
+        bool validated = false;
+        bool complete = false;
+        async Task ReceiveRangeAsync()
         {
-            using var response = await SendAsync(source.Media, source.Url, new RangeHeaderValue(start, end),
+            using var response = await SendAsync(source.Media, source.Url, new RangeHeaderValue(position, end),
                 source.Validator, token);
-            if (!MatchesRange(response, start, end, source.Length) || !CouldBeMedia(response) ||
+            if ((int)response.StatusCode >= 500 ||
+                response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout)
+            {
+                throw UnexpectedStatus(response);
+            }
+
+            if (!MatchesRange(response, position, end, source.Length) || !CouldBeMedia(response) ||
                 response.RequestMessage?.RequestUri != source.Url ||
                 !MatchesValidator(response, source.Validator))
             {
-                throw new DownloadException("服务器返回了无效的 MP4 分段。");
+                throw new RangeRejectedException();
             }
 
+            validated = true;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             using var body = await OpenBodyAsync(response, token);
-            long position = start;
             while (position <= end)
             {
                 int limit = (int)Math.Min(BufferSize, end - position + 1);
@@ -201,11 +285,36 @@ internal static class DirectMp4Downloader
                     throw new DownloadException("MP4 分段提前结束。");
                 await RandomAccess.WriteAsync(output, buffer.AsMemory(0, read), position, token);
                 position += read;
+                if (hash is not null)
+                {
+                    hash.AppendData(buffer.AsSpan(0, read));
+                    if (position <= end && position - captured >= CheckpointInterval)
+                    {
+                        checkpoint!.Capture(output, index, position - start, hash);
+                        captured = position;
+                    }
+                }
                 progress.Add(read);
             }
 
             if (await ReadBodyAsync(body, buffer.AsMemory(0, 1), timeout, token) != 0)
-                throw new DownloadException("MP4 分段长度不正确。");
+                throw new RangeRejectedException();
+            complete = true;
+        }
+        try
+        {
+            try
+            {
+                await ReceiveRangeAsync();
+            }
+            catch (DownloadException error) when (!error.RetryLater && position > start + restored
+                && position <= end && !token.IsCancellationRequested)
+            {
+                // A transient disconnect only needs the remaining bytes from this range.
+                // The new response still has to match the original validator and exact offsets.
+                await Task.Delay(250, token);
+                await ReceiveRangeAsync();
+            }
         }
         catch
         {
@@ -214,15 +323,26 @@ internal static class DirectMp4Downloader
         }
         finally
         {
+            if (validated && hash is not null && position > captured && (position <= end || complete))
+                checkpoint!.Capture(output, index, position - start, hash);
             ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 
     private static async Task<string?> SaveWholeAsync(HttpResponseMessage response, MediaSource source,
-        string work, Action<string> updateTitle, Action<double> updateProgress, CancellationToken token)
+        string work, Action<string> updateTitle, Action<DownloadProgress> updateProgress, CancellationToken token)
     {
         if (!CouldBeMedia(response))
             return null;
+
+        long? length = response.Content.Headers.ContentLength;
+        if (response.Content.Headers.ContentRange is { } range)
+        {
+            if (range.From != 0 || range.Length is not > 0 || range.To != range.Length - 1 ||
+                length is not null && range.Length != length)
+                throw new DownloadException("服务器只返回了部分视频，无法保存完整的 MP4。");
+            length = range.Length;
+        }
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         using var body = await OpenBodyAsync(response, token);
@@ -238,7 +358,6 @@ internal static class DirectMp4Downloader
                     return null;
                 headerLength += read;
             }
-            long? length = response.Content.Headers.ContentLength;
             if (!HasMp4Header(buffer.AsSpan(0, HeaderSize), length))
                 return null;
 
@@ -384,7 +503,9 @@ internal static class DirectMp4Downloader
     }
 
     private static DownloadException UnexpectedStatus(HttpResponseMessage response) =>
-        new($"直链服务器没有返回完整的视频（HTTP {(int)response.StatusCode}）。");
+        response.StatusCode == HttpStatusCode.TooManyRequests || response.Headers.RetryAfter is not null
+            ? new($"服务器暂时限制下载（HTTP {(int)response.StatusCode}），请稍后重试。", retryLater: true)
+            : new($"直链服务器没有返回完整的视频（HTTP {(int)response.StatusCode}）。");
 
     private sealed record MediaSource(Uri Url, int Ranges, string? FileName = null, Uri? Referer = null,
         string? UserAgent = null);
@@ -392,26 +513,60 @@ internal static class DirectMp4Downloader
     private sealed record ParallelSource(MediaSource Media, Uri Url, long Length,
         RangeConditionHeaderValue Validator, string FileName);
 
-    private sealed class TransferProgress(long? length, Action<double> notify)
+    private enum RangeResult { Completed, Interrupted, Rejected }
+
+    private sealed class RangeRejectedException : Exception;
+
+    private sealed class TransferProgress
     {
         private readonly object gate = new();
+        private readonly long? length;
+        private readonly long restored;
+        private readonly Action<DownloadProgress> notify;
         private long received;
+        private long previousBytes;
+        private double? speed;
         private long lastReport = Stopwatch.GetTimestamp();
+
+        public TransferProgress(long? length, Action<DownloadProgress> notify, long restored = 0)
+        {
+            this.length = length;
+            this.notify = notify;
+            this.restored = restored;
+            if (restored > 0)
+                Report();
+        }
 
         public void Add(int bytes)
         {
-            if (length is not > 0)
-                return;
-
             lock (gate)
             {
                 received += bytes;
                 long now = Stopwatch.GetTimestamp();
-                if (Stopwatch.GetElapsedTime(lastReport, now) < TimeSpan.FromMilliseconds(200))
+                double elapsed = Stopwatch.GetElapsedTime(lastReport, now).TotalSeconds;
+                if (elapsed < 0.2)
                     return;
+
+                double sample = (received - previousBytes) / elapsed;
+                speed = speed is { } previous ? 0.65 * previous + 0.35 * sample : sample;
                 lastReport = now;
-                notify(Math.Min(99, 100.0 * received / length.Value));
+                previousBytes = received;
+                Report();
             }
+        }
+
+        private void Report()
+        {
+            long transferred = restored + received;
+            double? percent = length is > 0 ? Math.Min(99, 100.0 * transferred / length.Value) : null;
+            TimeSpan? remaining = null;
+            if (length is > 0 && speed is > 0)
+            {
+                double seconds = Math.Max(0, length.Value - transferred) / speed.Value;
+                if (seconds < TimeSpan.MaxValue.TotalSeconds - 1)
+                    remaining = TimeSpan.FromSeconds(seconds);
+            }
+            notify(new(DownloadStatus.Downloading, percent, speed, remaining, TotalBytes: length));
         }
     }
 }

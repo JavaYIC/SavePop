@@ -6,36 +6,37 @@ namespace LuoDian.Core;
 
 public sealed class PipeServer : IAsyncDisposable
 {
-    private sealed record Request(string? Action, string? Url, string? Title);
-
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly CancellationTokenSource stop = new();
     private readonly Task server;
 
-    public PipeServer(DownloadQueue queue)
+    public PipeServer(DownloadQueue queue) : this(queue, BridgeFrames.PipeName) { }
+
+    public PipeServer(DownloadQueue queue, string pipeName)
     {
-        server = ServeAsync(queue);
+        ArgumentNullException.ThrowIfNull(queue);
+        ArgumentException.ThrowIfNullOrWhiteSpace(pipeName);
+        server = ServeAsync(queue, pipeName);
     }
 
-    private async Task ServeAsync(DownloadQueue queue)
+    private async Task ServeAsync(DownloadQueue queue, string pipeName)
     {
         while (!stop.IsCancellationRequested)
         {
             try
             {
-                await using var pipe = new NamedPipeServerStream(BridgeFrames.PipeName, PipeDirection.InOut,
+                await using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut,
                     1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 await pipe.WaitForConnectionAsync(stop.Token).ConfigureAwait(false);
                 using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
                 requestTimeout.CancelAfter(TimeSpan.FromSeconds(8));
-                var bytes = await BridgeFrames.ReadAsync(pipe, requestTimeout.Token).ConfigureAwait(false);
-                if (bytes is null)
-                    continue;
-
                 BridgeReply result;
                 try
                 {
-                    var request = JsonSerializer.Deserialize<Request>(bytes, Json);
+                    var bytes = await BridgeFrames.ReadAsync(pipe, requestTimeout.Token).ConfigureAwait(false);
+                    if (bytes is null)
+                        continue;
+                    var request = JsonSerializer.Deserialize<BridgeRequest>(bytes, Json);
                     result = request switch
                     {
                         { Action: "ping" } => new(true),
@@ -43,6 +44,10 @@ public sealed class PipeServer : IAsyncDisposable
                             await queue.EnqueueAsync(new(url, request.Title), requestTimeout.Token).ConfigureAwait(false),
                         _ => new(false, "下载请求格式不正确。")
                     };
+                }
+                catch (InvalidDataException)
+                {
+                    result = new(false, "下载请求的数据大小不正确。");
                 }
                 catch (JsonException)
                 {
@@ -54,10 +59,17 @@ public sealed class PipeServer : IAsyncDisposable
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
             catch (OperationCanceledException) { }
-            catch (IOException) when (!stop.IsCancellationRequested)
+            catch (IOException)
             {
                 // A browser tab can disappear before the response is written.
+                if (stop.IsCancellationRequested) break;
                 await Task.Delay(30).ConfigureAwait(false);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // A previous connection may still own the last server instance.
+                if (stop.IsCancellationRequested) break;
+                await Task.Delay(500).ConfigureAwait(false);
             }
         }
     }
@@ -65,7 +77,7 @@ public sealed class PipeServer : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await stop.CancelAsync().ConfigureAwait(false);
-        await server.ConfigureAwait(false);
-        stop.Dispose();
+        try { await server.ConfigureAwait(false); }
+        finally { stop.Dispose(); }
     }
 }

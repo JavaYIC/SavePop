@@ -188,6 +188,20 @@ try {
         Start-Sleep -Milliseconds 150
     }
     if (!$completed) { throw 'The updated SavePop did not confirm startup.' }
+    # Only touch the Windows Apps entry when this exact installation owns it.
+    try {
+        $root = [IO.Path]::GetDirectoryName($install)
+        $owner = Join-Path $root '.savepop-install'
+        $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SavePop'
+        if ([IO.Path]::GetFileName($install) -eq 'app' -and [IO.File]::Exists($owner) -and
+            [IO.File]::ReadAllText($owner).Trim() -ceq 'SavePop installer v1' -and
+            (Get-ItemProperty -LiteralPath $key -Name InstallLocation).InstallLocation -eq $root) {
+            $parts = if ($expectedVersion.Build -gt 0) { 3 } else { 2 }
+            Set-ItemProperty -LiteralPath $key -Name DisplayVersion -Value $expectedVersion.ToString($parts)
+        }
+    } catch {
+        Write-Warning 'SavePop started successfully but the Windows Apps version could not be refreshed.'
+    }
 } catch {
     $failure = $_.Exception.Message
     if ($newProcess -and !$newProcess.HasExited) {

@@ -2,10 +2,26 @@ using System.Buffers.Binary;
 
 namespace LuoDian.Protocol;
 
+public sealed record BridgeRequest(string? Action, string? Url, string? Title);
+
 public static class BridgeFrames
 {
     public const string PipeName = "LuoDian.Downloads.v1";
     public const int MaxMessageBytes = 16 * 1024;
+    public const int MaxSourceLength = 8192;
+
+    public static Uri? ReadSource(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || url.Length > MaxSourceLength || url.Any(char.IsControl)
+            || !Uri.TryCreate(url, UriKind.Absolute, out var source)
+            || source.Scheme is not ("http" or "https") || source.UserInfo.Length != 0
+            || source.Host.Length == 0)
+            return null;
+
+        if (source.Fragment.Length != 0)
+            source = new Uri(source.GetLeftPart(UriPartial.Query));
+        return source.AbsoluteUri.Length <= MaxSourceLength ? source : null;
+    }
 
     public static async ValueTask<byte[]?> ReadAsync(
         Stream stream,

@@ -1,41 +1,74 @@
 :root {
   color-scheme: light;
-  color: #181a1c;
-  background: #fafafa;
-  font: 13px/1.5 system-ui, sans-serif;
+  color: #1c2024;
+  background: white;
+  font: 13px/1.55 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
 }
 
 body {
-  min-width: 228px;
-  max-width: 270px;
+  width: 256px;
   margin: 0;
   padding: 16px;
+}
+
+header, button, #connection {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 h1 {
   margin: 0;
   font-size: 17px;
+  font-weight: 650;
 }
 
 p {
-  min-height: 20px;
-  margin: 4px 0 14px;
-  color: #57595d;
   overflow-wrap: anywhere;
+  margin: 0;
 }
 
+#media:not([hidden]) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-weight: 600;
+  font-size: 14px;
+  margin-top: 14px;
+}
+
+#connection {
+  margin: 8px 0 14px;
+  color: #60646c;
+}
+
+#connection::before {
+  content: "";
+  flex: 0 0 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #b9bbc6;
+}
+
+#connection[data-state="ready"]::before { background: #218358; }
+#connection[data-state="error"] { color: #ce2c31; }
+#connection[data-state="error"]::before { background: currentColor; }
+
 button {
+  justify-content: center;
   width: 100%;
-  min-height: 36px;
+  min-height: 40px;
   padding: 7px 10px;
   color: #211900;
-  background: #ffd741;
+  background: #fdd835;
   border: 1px solid transparent;
   border-radius: 9px;
-  font: 600 13px/1.4 system-ui, sans-serif;
+  font: inherit;
+  font-weight: 600;
   cursor: pointer;
 }
 
 button:hover:not(:disabled) { background: #ffce23; }
-button:focus-visible { outline: 2px solid #524300; outline-offset: 2px; }
-button:disabled { color: #666; background: #ebebeb; cursor: default; }
+button:focus-visible { outline: 2px solid #1c2024; outline-offset: 2px; }
+button:disabled { color: #60646c; background: #f0f0f3; cursor: default; }

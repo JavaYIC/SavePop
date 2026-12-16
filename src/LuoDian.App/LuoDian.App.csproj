@@ -12,7 +12,8 @@
   <ItemGroup>
     <Resource Include="Assets\SavePop.png" />
     <Resource Include="Assets\SavePop.ico" />
-    <AssemblyMetadata Include="SavePopRepository" Value="JavaYIC/SavePop" />
+    <AssemblyMetadata Include="SavePopRepository" Value="JavaYIC/SavePop-Desktop" />
+    <InternalsVisibleTo Include="DesktopChecks" />
     <None Include="..\..\scripts\apply-update.ps1" Link="apply-update.ps1"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

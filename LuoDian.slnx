@@ -5,4 +5,10 @@
     <Project Path="src/LuoDian.Host/LuoDian.Host.csproj" />
     <Project Path="src/LuoDian.Protocol/LuoDian.Protocol.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/BridgeChecks/BridgeChecks.csproj" />
+    <Project Path="tests/DesktopChecks/DesktopChecks.csproj" />
+    <Project Path="tests/MediaChecks/MediaChecks.csproj" />
+    <Project Path="tests/QueueChecks/QueueChecks.csproj" />
+  </Folder>
 </Solution>

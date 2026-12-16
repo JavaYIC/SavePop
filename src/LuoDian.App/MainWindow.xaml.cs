@@ -4,21 +4,26 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using LuoDian.Core;
+using Microsoft.Win32;
 
 namespace LuoDian.App;
 
 public partial class MainWindow : Window
 {
+    private static readonly int?[] VideoQualityLimits = [null, 1080, 720];
     private readonly DownloadQueue queue;
-    private readonly string downloadsDirectory;
+    private readonly SavePopSettingsStore settings;
     private readonly ObservableCollection<DownloadRow> rows = [];
     private readonly Dictionary<Guid, DownloadRow> byId = [];
     private readonly ICollectionView view;
@@ -30,17 +35,20 @@ public partial class MainWindow : Window
     };
     private readonly Version installedVersion;
     private string section = "All";
+    private string search = "";
+    private readonly DispatcherTimer feedbackTimer = new() { Interval = TimeSpan.FromSeconds(3) };
     private int refreshScheduled;
     private SavePopUpdate? availableUpdate;
     private bool checkingForUpdate;
     private bool preparingUpdate;
     private bool startingUpdater;
     private bool windowClosed;
+    private bool refreshingSettings;
 
-    public MainWindow(DownloadQueue queue, string downloadsDirectory)
+    public MainWindow(DownloadQueue queue, SavePopSettingsStore settings)
     {
         this.queue = queue;
-        this.downloadsDirectory = downloadsDirectory;
+        this.settings = settings;
         Assembly assembly = typeof(MainWindow).Assembly;
         string repository = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
             .FirstOrDefault(attribute => attribute.Key == "SavePopRepository")?.Value ?? "";
@@ -49,15 +57,17 @@ public partial class MainWindow : Window
         view = CollectionViewSource.GetDefaultView(rows);
         view.SortDescriptions.Add(new SortDescription(nameof(DownloadRow.SortTime), ListSortDirection.Descending));
         view.SortDescriptions.Add(new SortDescription(nameof(DownloadRow.Id), ListSortDirection.Descending));
-        view.Filter = item => item is DownloadRow row && IsInSection(row);
+        view.Filter = item => item is DownloadRow row && IsInSection(row) && row.Matches(search);
 
         InitializeComponent();
         DownloadList.ItemsSource = view;
-        FolderButton.ToolTip = downloadsDirectory;
+        InstalledVersionLabel.Text = $"当前版本 {FormatVersion(installedVersion)}";
+        RefreshSettingsControls();
         AllSection.IsChecked = true;
         queue.Changed += QueueChanged;
         Loaded += OnLoaded;
         updateTimer.Tick += OnUpdateTimerTick;
+        feedbackTimer.Tick += HideFeedback;
         RefreshRows();
     }
 
@@ -82,11 +92,18 @@ public partial class MainWindow : Window
     {
         var snapshot = queue.Snapshot();
         bool refreshOrder = false;
+        bool countsChanged = snapshot.Count != rows.Count;
+        int active = 0;
+        int completed = 0;
         foreach (var item in snapshot)
         {
+            if (DownloadRow.IsWaitingOrRunning(item.Status)) active++;
+            if (item.Status == DownloadStatus.Completed) completed++;
             if (byId.TryGetValue(item.Id, out var row))
             {
+                bool refilter = search.Length > 0 && item.Title != row.Title;
                 refreshOrder |= row.Update(item);
+                refreshOrder |= refilter;
                 continue;
             }
 
@@ -110,18 +127,46 @@ public partial class MainWindow : Window
             view.Refresh();
         }
 
-        UpdateSection();
-        RefreshUpdateButton(snapshot.Any(item => DownloadRow.IsWaitingOrRunning(item.Status)));
+        if (refreshOrder || countsChanged || AllCount.Text.Length == 0)
+        {
+            AllCount.Text = rows.Count.ToString();
+            ActiveCount.Text = active.ToString();
+            CompletedCount.Text = completed.ToString();
+            UpdateSection();
+            RefreshUpdateButton(active > 0);
+        }
+        UpdateStorageNotice();
+    }
+
+    private void UpdateStorageNotice()
+    {
+        var warnings = string.Join("  ", new[] { queue.HistoryWarning, settings.LoadWarning }
+            .Where(text => !string.IsNullOrWhiteSpace(text)));
+        if (StorageNotice.Text == warnings) return;
+        StorageNotice.Text = warnings;
+        StorageNotice.Visibility = warnings.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         Loaded -= OnLoaded;
+        if (DownloadPane.IsVisible)
+            UrlBox.Focus();
+        RefreshRows();
+        if (!settings.Current.CheckUpdatesAutomatically)
+            return;
+
         updateTimer.Start();
         await CheckForUpdateAsync();
     }
 
-    private async void OnUpdateTimerTick(object? sender, EventArgs e) => await CheckForUpdateAsync();
+    private async void OnUpdateTimerTick(object? sender, EventArgs e)
+    {
+        if (settings.Current.CheckUpdatesAutomatically)
+            await CheckForUpdateAsync();
+    }
+
+    private async void CheckForUpdates(object sender, RoutedEventArgs e) => await CheckForUpdateAsync();
 
     private async Task CheckForUpdateAsync()
     {
@@ -129,34 +174,45 @@ public partial class MainWindow : Window
             return;
 
         checkingForUpdate = true;
+        CheckUpdatesButton.IsEnabled = false;
+        UpdateCheckStatus.Text = "正在检查更新…";
         try
         {
             var update = await updateService.CheckAsync(installedVersion, windowLifetime.Token);
             if (!windowClosed && !preparingUpdate)
-            {
-                availableUpdate = update;
-                RefreshUpdateButton(HasActiveDownloads());
-            }
+                SetAvailableUpdate(update);
         }
         catch (Exception error) when (IsUpdateError(error))
         {
             // Transient failures must not hide a release found on a previous check.
             Debug.WriteLine($"SavePop update check: {error.GetType().Name}");
+            if (!windowClosed)
+                UpdateCheckStatus.Text = "检查更新失败，请稍后重试。";
         }
         finally
         {
             checkingForUpdate = false;
+            if (!windowClosed)
+                CheckUpdatesButton.IsEnabled = !preparingUpdate;
         }
+    }
+
+    internal void SetAvailableUpdate(SavePopUpdate? update)
+    {
+        availableUpdate = update;
+        UpdateCheckStatus.Text = update is null ? "没有发现可用更新。" : $"发现新版本 {FormatVersion(update.Version)}。";
+        RefreshUpdateButton(HasActiveDownloads());
     }
 
     private void RefreshUpdateButton(bool hasActiveDownloads)
     {
+        CheckUpdatesButton.IsEnabled = !checkingForUpdate && !preparingUpdate;
         UpdateButton.Visibility = availableUpdate is null ? Visibility.Collapsed : Visibility.Visible;
         UpdateButton.IsEnabled = availableUpdate is not null && !preparingUpdate && !hasActiveDownloads;
         UpdateButton.Content = preparingUpdate ? "正在准备升级…" : "升级并重启";
         if (availableUpdate is { } update)
         {
-            string version = update.Version.ToString(update.Version.Build == 0 ? 2 : 3);
+            string version = FormatVersion(update.Version);
             string hint = hasActiveDownloads
                 ? $"当前有下载任务，完成后可升级到 {version}。"
                 : $"升级到 SavePop {version}。";
@@ -164,6 +220,8 @@ public partial class MainWindow : Window
             AutomationProperties.SetHelpText(UpdateButton, hint);
         }
     }
+
+    private static string FormatVersion(Version version) => version.ToString(version.Build <= 0 ? 2 : 3);
 
     private async void UpdateAndRestart(object sender, RoutedEventArgs e)
     {
@@ -242,6 +300,7 @@ public partial class MainWindow : Window
         }
 
         section = selected;
+        HideFeedback();
         view.Refresh();
         UpdateSection();
     }
@@ -255,22 +314,303 @@ public partial class MainWindow : Window
 
     private void UpdateSection()
     {
+        bool showSettings = section == "Settings";
+        DownloadPane.Visibility = showSettings ? Visibility.Collapsed : Visibility.Visible;
+        SearchPanel.Visibility = DownloadPane.Visibility;
+        SettingsPane.Visibility = showSettings ? Visibility.Visible : Visibility.Collapsed;
+        if (showSettings)
+        {
+            SectionTitle.Text = "设置";
+            return;
+        }
+
         var (title, emptyTitle) = section switch
         {
             "Active" => ("进行中", "当前没有进行中的下载"),
             "Completed" => ("已完成", "还没有已完成的下载"),
             _ => ("全部下载", "还没有下载")
         };
-        int count = rows.Count(IsInSection);
+        int count = DownloadList.Items.Count;
         SectionTitle.Text = title;
-        SectionCount.Text = count > 0 ? $"{count} 项" : "";
         DownloadList.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyState.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        EmptyTitle.Text = emptyTitle;
-        EmptyHint.Visibility = section == "All" ? Visibility.Visible : Visibility.Collapsed;
+        EmptyTitle.Text = search.Length > 0 ? "没有匹配的下载" : emptyTitle;
+        EmptyHint.Text = search.Length > 0 ? "试试其他关键词，或按 Esc 清除搜索。" : "在 Edge 视频上点击「下载」，或在上方粘贴链接。";
+        EmptyHint.Visibility = section == "All" || search.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void OpenDownloads(object sender, RoutedEventArgs e) => OpenFolder(downloadsDirectory);
+    private void AdjustLayout(object sender, SizeChangedEventArgs e)
+    {
+        bool compact = e.NewSize.Width < 850;
+        NavigationColumn.Width = new GridLength(compact ? 170 : 202);
+        Workspace.Margin = compact ? new Thickness(20, 36, 20, 12) : new Thickness(32, 42, 32, 18);
+        SearchPanel.Width = compact ? 146 : 204;
+        SectionTitle.FontSize = compact ? 25 : 29;
+    }
+
+    private void SearchChanged(object sender, TextChangedEventArgs e)
+    {
+        if (ClearSearchButton is null) return;
+        ClearSearchButton.Visibility = SearchBox.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        string next = SearchBox.Text.Trim();
+        if (search == next) return;
+        search = next;
+        view.Refresh();
+        UpdateSection();
+    }
+
+    private void ClearSearch(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Clear();
+        SearchBox.Focus();
+    }
+
+    private void HandleWindowKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && DownloadPane.IsVisible && SearchBox.Text.Length > 0 &&
+            Keyboard.Modifiers == ModifierKeys.None)
+        {
+            SearchBox.Clear();
+            e.Handled = true;
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.L or Key.F)
+        {
+            if (!DownloadPane.IsVisible) AllSection.IsChecked = true;
+            var field = e.Key == Key.F ? SearchBox : UrlBox;
+            field.Focus();
+            field.SelectAll();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key != Key.V || Keyboard.Modifiers != ModifierKeys.Control ||
+            Keyboard.FocusedElement is TextBoxBase or PasswordBox)
+        {
+            return;
+        }
+
+        if (!DownloadPane.IsVisible)
+            AllSection.IsChecked = true;
+
+        UrlBox.Focus();
+        UrlBox.SelectAll();
+        try { UrlBox.Paste(); }
+        catch (ExternalException) { ShowDownloadFeedback("暂时无法读取剪贴板，请重试。", isError: true); }
+        e.Handled = true;
+    }
+
+    private void DownloadUrlChanged(object sender, TextChangedEventArgs e)
+    {
+        if (DownloadFeedback is not null)
+            HideFeedback();
+    }
+
+    private async void AddDownload(object sender, RoutedEventArgs e) => await AddDownloadAsync();
+
+    private async void AddDownloadOnEnter(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter)
+            return;
+
+        e.Handled = true;
+        await AddDownloadAsync();
+    }
+
+    private async Task AddDownloadAsync()
+    {
+        if (!AddDownloadButton.IsEnabled || windowClosed)
+            return;
+
+        string address = UrlBox.Text.Trim();
+        if (address.Length == 0)
+        {
+            ShowDownloadFeedback("请粘贴视频网址或直链。", isError: true);
+            UrlBox.Focus();
+            return;
+        }
+
+        AddDownloadButton.IsEnabled = false;
+        AddDownloadButton.Content = "添加中…";
+        try
+        {
+            var result = await queue.EnqueueAsync(new DownloadRequest(address), windowLifetime.Token);
+            if (windowClosed)
+                return;
+
+            if (result.Ok)
+            {
+                if (UrlBox.Text.Trim() == address)
+                    UrlBox.Clear();
+                SearchBox.Clear();
+                if (section == "Completed")
+                    AllSection.IsChecked = true;
+            }
+            if (result.Ok ? UrlBox.Text.Length == 0 : UrlBox.Text.Trim() == address)
+                ShowDownloadFeedback(result.Ok ? "已加入下载队列。" : result.Error ?? "无法添加此下载。", !result.Ok);
+        }
+        catch (OperationCanceledException) when (windowClosed) { }
+        finally
+        {
+            if (!windowClosed)
+            {
+                AddDownloadButton.IsEnabled = true;
+                AddDownloadButton.Content = "添加下载";
+            }
+        }
+    }
+
+    private async void CancelDownload(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: DownloadRow row })
+            return;
+
+        var id = row.Id;
+        var result = await Task.Run(() => queue.Cancel(id));
+        if (windowClosed) return;
+        if (result.Ok)
+            DownloadFeedback.Visibility = Visibility.Collapsed;
+        else
+            ShowDownloadFeedback(result.Error ?? "无法取消此下载。", isError: true);
+    }
+
+    private async void RetryDownload(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: DownloadRow row })
+            return;
+
+        try
+        {
+            var result = await queue.RetryAsync(row.Id, windowLifetime.Token);
+            if (windowClosed)
+                return;
+
+            if (result.Ok)
+                DownloadFeedback.Visibility = Visibility.Collapsed;
+            else
+                ShowDownloadFeedback(result.Error ?? "无法重试此下载。", isError: true);
+        }
+        catch (OperationCanceledException) when (windowClosed) { }
+    }
+
+    private void ShowDownloadFeedback(string message, bool isError)
+    {
+        feedbackTimer.Stop();
+        DownloadFeedback.Text = message;
+        DownloadFeedback.Foreground = (Brush)FindResource(isError ? "Danger" : "Success");
+        DownloadFeedback.Visibility = Visibility.Visible;
+        if (!isError) feedbackTimer.Start();
+    }
+
+    private void HideFeedback(object? sender = null, EventArgs? e = null)
+    {
+        feedbackTimer.Stop();
+        DownloadFeedback.Visibility = Visibility.Collapsed;
+    }
+
+    private void RefreshSettingsControls()
+    {
+        refreshingSettings = true;
+        try
+        {
+            var current = settings.Current;
+            var directory = current.DownloadsDirectory;
+            DownloadsPathBox.Text = directory;
+            DownloadsPathBox.ToolTip = directory;
+            FolderButton.ToolTip = directory;
+            ChooseDownloadsButton.IsEnabled = !settings.IsDownloadsDirectoryOverridden;
+            ResetDownloadsButton.IsEnabled = !settings.IsDownloadsDirectoryOverridden &&
+                !string.Equals(directory, settings.DefaultDownloadsDirectory, StringComparison.OrdinalIgnoreCase);
+            DownloadsPathHint.Text = settings.IsDownloadsDirectoryOverridden
+                ? "当前下载位置由启动配置指定。" : "更改后，新的下载任务会保存到此位置。";
+            VideoQualityBox.SelectedIndex = Array.IndexOf(VideoQualityLimits, current.MaximumVideoHeight);
+            DownloadConcurrencyBox.SelectedIndex = current.MaximumConcurrentDownloads - 1;
+            AutoUpdateCheckBox.IsChecked = current.CheckUpdatesAutomatically;
+        }
+        finally
+        {
+            refreshingSettings = false;
+        }
+    }
+
+    private bool SaveSettings(SavePopSettings next)
+    {
+        try
+        {
+            settings.Save(next);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            RefreshSettingsControls();
+            MessageBox.Show(this, "无法保存设置，请检查所选文件夹和应用设置目录是否可以写入。",
+                "保存设置失败", MessageBoxButton.OK, MessageBoxImage.Information);
+            return false;
+        }
+
+        var current = settings.Current;
+        queue.UpdatePreferences(new DownloadPreferences(current.DownloadsDirectory, current.MaximumVideoHeight,
+            current.MaximumConcurrentDownloads));
+        RefreshSettingsControls();
+        UpdateStorageNotice();
+        return true;
+    }
+
+    private void RevealDirectoryName(object sender, EventArgs e)
+    {
+        if (sender is TextBox field)
+            field.Dispatcher.InvokeAsync(() =>
+            {
+                if (field.IsVisible && !field.IsKeyboardFocused)
+                    field.ScrollToHorizontalOffset(field.ExtentWidth);
+            }, DispatcherPriority.Loaded);
+    }
+
+    private void ChooseDownloadsFolder(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog { Title = "选择下载文件夹" };
+        var directory = settings.Current.DownloadsDirectory;
+        if (Directory.Exists(directory))
+            dialog.InitialDirectory = directory;
+
+        if (dialog.ShowDialog(this) == true)
+            SaveSettings(settings.Current with { DownloadsDirectory = dialog.FolderName });
+    }
+
+    private void ResetDownloadsFolder(object sender, RoutedEventArgs e) =>
+        SaveSettings(settings.Current with { DownloadsDirectory = settings.DefaultDownloadsDirectory });
+
+    private void ChangeVideoQuality(object sender, SelectionChangedEventArgs e)
+    {
+        if (!refreshingSettings && IsLoaded && VideoQualityBox.SelectedIndex >= 0)
+            SaveSettings(settings.Current with { MaximumVideoHeight = VideoQualityLimits[VideoQualityBox.SelectedIndex] });
+    }
+
+    private void ChangeDownloadConcurrency(object sender, SelectionChangedEventArgs e)
+    {
+        if (!refreshingSettings && IsLoaded && DownloadConcurrencyBox.SelectedIndex >= 0)
+            SaveSettings(settings.Current with { MaximumConcurrentDownloads = DownloadConcurrencyBox.SelectedIndex + 1 });
+    }
+
+    private async void ChangeAutomaticUpdateCheck(object sender, RoutedEventArgs e)
+    {
+        if (refreshingSettings || !IsLoaded)
+            return;
+
+        bool enabled = AutoUpdateCheckBox.IsChecked == true;
+        if (!SaveSettings(settings.Current with { CheckUpdatesAutomatically = enabled }))
+            return;
+
+        if (enabled)
+        {
+            updateTimer.Start();
+            await CheckForUpdateAsync();
+        }
+        else
+        {
+            updateTimer.Stop();
+        }
+    }
+
+    private void OpenDownloads(object sender, RoutedEventArgs e) => OpenFolder(settings.Current.DownloadsDirectory);
 
     private void ShowFile(object sender, RoutedEventArgs e)
     {
@@ -350,20 +690,26 @@ public partial class MainWindow : Window
         {
             e.Cancel = true;
         }
-        else if (HasActiveDownloads())
+        else if (!queue.TryBeginClose(interruptActiveDownloads: false))
         {
             e.Cancel = MessageBox.Show(
                 this, "还有下载正在进行或等待中。关闭窗口会中断这些下载。", "关闭 SavePop",
                 MessageBoxButton.OKCancel, MessageBoxImage.Question,
                 MessageBoxResult.Cancel) != MessageBoxResult.OK;
+            if (!e.Cancel)
+                e.Cancel = !queue.TryBeginClose(interruptActiveDownloads: true);
         }
 
         base.OnClosing(e);
+        if (e.Cancel)
+            queue.EndClose();
     }
 
     protected override void OnClosed(EventArgs e)
     {
         windowClosed = true;
+        feedbackTimer.Stop();
+        feedbackTimer.Tick -= HideFeedback;
         updateTimer.Stop();
         windowLifetime.Cancel();
         windowLifetime.Dispose();

@@ -4,10 +4,8 @@ param([string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
 $projectDirectory = Split-Path -Parent $PSScriptRoot
 $local = Join-Path $projectDirectory '.local'
-$version = (Get-Content -LiteralPath (Join-Path $projectDirectory 'VERSION') -Raw).Trim()
-if ($version -notmatch '^\d+\.\d+$') {
-    throw 'VERSION must contain major.minor.'
-}
+$version = & (Join-Path $PSScriptRoot 'release-version.ps1')
+$fileVersion = if ($version.Split('.').Count -eq 2) { "$version.0.0" } else { "$version.0" }
 if (!$OutputDirectory) {
     $OutputDirectory = Join-Path $local "release/v$version"
 }
@@ -66,6 +64,10 @@ try {
         & $dotnet publish $project -c Release --no-self-contained --no-restore -o $publish
         if ($LASTEXITCODE -ne 0) { throw "Publish failed for $component." }
         Assert-X64Executable (Join-Path $publish "$component.exe")
+        $assemblyVersion = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $publish "$component.dll")).Version
+        if ($assemblyVersion -ne [version]$fileVersion) {
+            throw "Assembly version for $component differs from VERSION."
+        }
     }
 
     $files = 'LuoDian.App.exe', 'LuoDian.App.dll', 'LuoDian.App.deps.json', 'LuoDian.App.runtimeconfig.json',
@@ -77,8 +79,22 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'register-edge.ps1') -Destination $package
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
+    # An unpacked extension is a working directory. Distribute only the files the extension needs.
+    $edge = (New-Item -ItemType Directory -Path (Join-Path $scratch 'edge')).FullName
+    $null = New-Item -ItemType Directory -Path (Join-Path $edge 'icons')
+    $edgeFiles = 'manifest.json', 'NOTICE.txt', 'background.js', 'media-target.js', 'floating.css', 'floating.js',
+        'popup.html', 'popup.css', 'popup.js', 'icons/savepop-16.png', 'icons/savepop-32.png',
+        'icons/savepop-48.png', 'icons/savepop-128.png'
+    foreach ($name in $edgeFiles) {
+        $source = Join-Path $projectDirectory "extension/$name"
+        $item = Get-Item -LiteralPath $source -Force
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unexpected extension file: $name"
+        }
+        Copy-Item -LiteralPath $source -Destination (Join-Path $edge $name)
+    }
     [IO.Compression.ZipFile]::CreateFromDirectory($package, $desktopZip)
-    [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $projectDirectory 'extension'), $extensionZip)
+    [IO.Compression.ZipFile]::CreateFromDirectory($edge, $extensionZip)
     Get-FileHash -LiteralPath $desktopZip,$extensionZip -Algorithm SHA256
 } finally {
     foreach ($name in $previous.Keys) {

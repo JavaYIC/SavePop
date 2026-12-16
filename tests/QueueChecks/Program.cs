@@ -1,0 +1,187 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using LuoDian.Core;
+
+// All fixture state and traffic stay inside this process's own directory and loopback listener.
+var root = Directory.CreateTempSubdirectory("SavePop-queue-");
+using var listener = new TcpListener(IPAddress.Loopback, 0);
+listener.Start();
+HttpClient.DefaultProxy = new WebProxy();
+var origin = $"http://{listener.LocalEndpoint}";
+var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+try
+{
+    await RecoverHistory();
+    await InvalidHistory();
+    await CheckShutdown();
+    await ConcurrentWork();
+    await CheckPersistence();
+}
+finally
+{
+    root.Delete(recursive: true);
+}
+
+DownloadQueue Open(string directory) => new(directory, Path.Combine(directory, "target"), directory);
+DownloadState Row(string name, DownloadStatus status = DownloadStatus.Failed) =>
+    new(Guid.NewGuid(), origin + "/" + name + ".mp4", name, status, null, null, null, DateTimeOffset.UtcNow);
+
+async Task RecoverHistory()
+{
+    var directory = root.CreateSubdirectory("recover").FullName;
+    string path = Path.Combine(directory, "downloads.json");
+    var recent = Row("recent", DownloadStatus.Completed) with { CompletedAt = DateTimeOffset.UtcNow.AddMinutes(1) };
+    var previous = Row("previous", DownloadStatus.Downloading);
+    string truncated = "[" + JsonSerializer.Serialize(recent, json) + ",{";
+    File.WriteAllText(path, truncated);
+    File.WriteAllText(path + ".bak", JsonSerializer.Serialize(
+        new[] { recent with { Status = DownloadStatus.Queued }, previous }, json));
+    await using (var queue = Open(directory))
+    {
+        Check(queue.HistoryWarning is not null && queue.Snapshot() is
+            [{ Status: DownloadStatus.Completed }, { Status: DownloadStatus.Failed, CanRetry: true }],
+            "truncated prefix and backup recovered, newest status preferred");
+        Check(File.ReadAllText(path) == truncated, "loading leaves the original untouched");
+        Check((await queue.EnqueueAsync(new(origin + "/pending.mp4"))).Ok, "new work accepted after recovery");
+        Check(File.ReadAllText(Directory.GetFiles(directory, "*.damaged-*").Single()) == truncated,
+            "first save preserves a byte-for-byte copy of the damaged file");
+    }
+    await using var reopened = Open(directory);
+    Check(reopened.HistoryWarning is null && reopened.Snapshot().Count == 3,
+        "repair survives restart and preserves all recovered tasks");
+}
+
+async Task InvalidHistory()
+{
+    var directory = root.CreateSubdirectory("invalid").FullName;
+    var first = Row("first");
+    var malformed = Row("invalid") with { Preferences = new("relative", 999, 4), RetryUrl = origin + "/invalid.mp4" };
+    var unrelated = Row("unrelated") with { RetryUrl = origin + "/different.mp4" };
+    var youtube = Row("mobile") with
+    {
+        Url = "https://m.youtube.com/watch",
+        RetryUrl = "https://www.youtube.com/watch?v=abcdefghijk"
+    };
+    var bilibili = Row("multipart") with
+    {
+        Url = "https://www.bilibili.com/video/BV1234567890",
+        RetryUrl = "https://www.bilibili.com/video/BV1234567890?p=2&extra=test"
+    };
+    var unsafeFile = Row("file", DownloadStatus.Completed) with { FilePath = "relative.mp4" };
+    object?[] data = [first, first, null, new { id = "bad" }, Row("unknown", (DownloadStatus)99),
+        malformed, unrelated, youtube, bilibili, unsafeFile];
+    string serialized = JsonSerializer.Serialize(data, json).Insert(1, "{\"title\":\"\\uD800\"},");
+    File.WriteAllText(Path.Combine(directory, "downloads.json"), serialized,
+        System.Text.Encoding.UTF8);
+    await using var queue = Open(directory);
+    var rows = queue.Snapshot().ToDictionary(r => r.Id);
+    Check(queue.HistoryWarning is not null && rows.Count == 6 && rows[first.Id].CanRetry,
+        "bad entries and duplicate IDs do not hide valid rows");
+    Check(!rows[malformed.Id].CanRetry && !rows[unrelated.Id].CanRetry && rows[unsafeFile.Id].FilePath is null,
+        "damaged preferences, mismatched retry URL and relative file path rejected");
+    Check(rows[youtube.Id].CanRetry && rows[bilibili.Id].RetryUrl == bilibili.Url + "?p=2",
+        "canonical YouTube and multipart Bilibili retries preserved");
+}
+
+async Task CheckShutdown()
+{
+    var directory = root.CreateSubdirectory("shutdown").FullName;
+    var path = Path.Combine(directory, "downloads.json");
+    await using var queue = Open(directory);
+    int notifications = 0;
+    queue.Changed += () => throw new InvalidOperationException("Fixture: observer has closed.");
+    queue.Changed += () => Interlocked.Increment(ref notifications);
+    Check(queue.TryBeginClose(false) && !queue.TryBeginUpdate() &&
+          !(await queue.EnqueueAsync(new(origin + "/blocked.mp4"))).Ok, "idle close blocks new downloads and updates");
+    queue.EndClose();
+    string signed = origin + "/first.mp4?private_parameter=" + new string('a', 5000);
+    Check((await queue.EnqueueAsync(new(signed, signed))).Ok && !(await queue.EnqueueAsync(new(signed))).Ok &&
+        !queue.TryBeginClose(false) && !queue.TryBeginUpdate(), "long URL, deduplication and active-work guards");
+    Check((await queue.EnqueueAsync(new(origin + "/second.mp4"))).Ok && notifications >= 2,
+        "failure of one observer does not break other observers");
+    var second = queue.Snapshot().Single(r => r.Url.EndsWith("/second.mp4"));
+    Check(second.Status == DownloadStatus.Queued && queue.Cancel(second.Id).Ok &&
+        queue.Snapshot().Single(r => r.Id == second.Id).CanRetry && (await queue.RetryAsync(second.Id)).Ok,
+        "pending cancellation and retry retain task ID");
+    Check(queue.TryBeginClose(true) && !(await queue.EnqueueAsync(new(origin + "/blocked.mp4"))).Ok,
+        "confirmed close also blocks admission");
+    await queue.DisposeAsync();
+    Check(queue.Snapshot().All(r => r.Status == DownloadStatus.Failed) &&
+        !File.ReadAllText(path).Contains("private_parameter") && !File.ReadAllText(path + ".bak").Contains("private_parameter"),
+        "signed titles and query data kept out of both history files");
+    await using var reopened = Open(directory);
+    Check(reopened.Snapshot().Single(r => r.CanRetry).Id == second.Id, "signed link stays nonretryable after restart");
+}
+
+async Task CheckPersistence()
+{
+    var directory = root.CreateSubdirectory("locked").FullName;
+    string path = Path.Combine(directory, "downloads.json");
+    File.WriteAllText(path, "[]");
+    using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+    {
+        await using var blocked = Open(directory);
+        Check(blocked.HistoryWarning is not null && !(await blocked.EnqueueAsync(new(origin + "/x.mp4"))).Ok,
+            "unreadable history blocks writes to protect existing data");
+    }
+    await using (var queue = Open(directory))
+    {
+        Check((await queue.EnqueueAsync(new(origin + "/active.mp4"))).Ok &&
+            (await queue.EnqueueAsync(new(origin + "/pending.mp4"))).Ok, "fixture queued");
+        var id = queue.Snapshot().Single(r => r.Url.EndsWith("/pending.mp4")).Id;
+        using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Check(queue.Cancel(id).Ok && queue.HistoryWarning is not null,
+                "terminal persistence failure surfaces as a visible warning");
+            Check(!(await queue.RetryAsync(id)).Ok && queue.Snapshot().Single(r => r.Id == id).CanRetry,
+                "failed writes roll back retry admission");
+        }
+        await queue.DisposeAsync();
+        Check(queue.HistoryWarning is null && Directory.GetFiles(directory, "*.tmp").Length == 0,
+            "shutdown retries outstanding history and leaves no temp files");
+    }
+    await using var restored = Open(directory);
+    Check(restored.Snapshot().Any(r => r.Status == DownloadStatus.Canceled),
+        "previously blocked cancellation persisted");
+}
+
+async Task ConcurrentWork()
+{
+    var directory = root.CreateSubdirectory("concurrency").FullName;
+    await using var queue = Open(directory);
+    var requests = Enumerable.Range(0, 8).Select(_ => queue.EnqueueAsync(new(origin + "/same.mp4")));
+    Check((await Task.WhenAll(requests)).Count(r => r.Ok) == 1 && queue.Snapshot().Count == 1,
+        "concurrent duplicate requests admit exactly one task");
+    Check((await queue.EnqueueAsync(new(origin + "/next.mp4"))).Ok &&
+        (await queue.EnqueueAsync(new(origin + "/last.mp4"))).Ok, "two distinct tasks admitted");
+    var first = queue.Snapshot().Single(r => r.Url.EndsWith("/same.mp4"));
+    var next = queue.Snapshot().Single(r => r.Url.EndsWith("/next.mp4"));
+    var last = queue.Snapshot().Single(r => r.Url.EndsWith("/last.mp4"));
+    queue.UpdatePreferences(new(directory, MaximumConcurrentDownloads: 2));
+    await Until(first.Id, DownloadStatus.Preparing);
+    await Until(next.Id, DownloadStatus.Preparing);
+    Check(Find(last.Id).Status == DownloadStatus.Queued, "slot increase starts the oldest waiting task");
+    queue.UpdatePreferences(new(directory, MaximumConcurrentDownloads: 1));
+    Check(queue.Cancel(first.Id).Ok, "active cancellation accepted");
+    await Until(first.Id, DownloadStatus.Canceled);
+    Check(Find(last.Id).Status == DownloadStatus.Queued, "slot decrease respected after cancellation");
+    Check(queue.Cancel(next.Id).Ok, "second active cancellation accepted");
+    await Until(last.Id, DownloadStatus.Preparing);
+    Check(Find(next.Id).Status == DownloadStatus.Canceled,
+        "pending task starts once the prior transfer releases the last slot");
+
+    DownloadState Find(Guid id) => queue.Snapshot().Single(r => r.Id == id);
+    async Task Until(Guid id, DownloadStatus status)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        while (Find(id).Status != status)
+            await Task.Delay(10, timeout.Token);
+    }
+}
+
+static void Check(bool passed, string message)
+{
+    if (!passed) throw new InvalidOperationException(message);
+    Console.WriteLine("PASS " + message);
+}

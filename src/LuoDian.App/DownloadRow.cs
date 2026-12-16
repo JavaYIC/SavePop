@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Windows;
 using System.Windows.Media;
 using LuoDian.Core;
 
@@ -6,10 +7,6 @@ namespace LuoDian.App;
 
 public sealed class DownloadRow : INotifyPropertyChanged
 {
-    private static readonly Brush Quiet = Brush(0x65, 0x6D, 0x79);
-    private static readonly Brush Working = Brush(0x25, 0x55, 0xBE);
-    private static readonly Brush Success = Brush(0x2E, 0x6B, 0x58);
-    private static readonly Brush Failure = Brush(0x9A, 0x35, 0x35);
     private DownloadState state;
 
     public DownloadRow(DownloadState state) => this.state = state;
@@ -23,13 +20,22 @@ public sealed class DownloadRow : INotifyPropertyChanged
     public bool HasError => Status == DownloadStatus.Failed;
     public string? FilePath => state.FilePath;
     public bool CanShowFile => Status == DownloadStatus.Completed && !string.IsNullOrWhiteSpace(FilePath);
+    public bool CanCancel => Status is DownloadStatus.Queued or DownloadStatus.Preparing or
+        DownloadStatus.Downloading or DownloadStatus.Merging;
+    public bool CanRetry => state.CanRetry && Status is (DownloadStatus.Failed or DownloadStatus.Canceled);
     public bool IsActive => IsWaitingOrRunning(Status);
     public DateTimeOffset SortTime => state.CompletedAt ?? state.CreatedAt;
-    public string AccessibleName => $"{Title}，{StatusLabel}";
+    public string AccessibleName => HasError ? $"{Title}，{StatusLabel}，{Error}" : $"{Title}，{StatusLabel}";
+    public bool Matches(string query) => query.Length == 0 ||
+        Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        state.Url.Contains(query, StringComparison.OrdinalIgnoreCase);
     public string Summary
     {
         get
         {
+            if (Status == DownloadStatus.Downloading && FormatTransfer() is { } transfer)
+                return transfer;
+
             if (IsActive && !string.IsNullOrWhiteSpace(state.Detail))
             {
                 return state.Detail;
@@ -41,24 +47,62 @@ public sealed class DownloadRow : INotifyPropertyChanged
         }
     }
 
+    private string? FormatTransfer()
+    {
+        string? speed = state.BytesPerSecond is { } bytes && double.IsFinite(bytes) && bytes > 0
+            ? bytes switch
+            {
+                >= 1_000_000 => $"{bytes / 1_000_000.0:0.0} MB/s",
+                >= 1_000 => $"{bytes / 1_000.0:0.0} KB/s",
+                _ => $"{bytes:0} B/s"
+            }
+            : null;
+        string? remaining = state.EstimatedRemaining is { } time && time > TimeSpan.Zero
+            ? $"剩余约 {FormatRemaining(time)}" : null;
+        return speed is null ? remaining : remaining is null ? speed : $"{speed}  ·  {remaining}";
+    }
+
+    private static string FormatRemaining(TimeSpan time)
+    {
+        long seconds = (long)Math.Ceiling(time.TotalSeconds);
+        if (seconds >= 3600)
+            return $"{seconds / 3600} 小时 {seconds / 60 % 60} 分";
+
+        return seconds >= 60 ? $"{seconds / 60} 分 {seconds % 60} 秒" : $"{seconds} 秒";
+    }
+
     public string StatusLabel => Status switch
     {
         DownloadStatus.Queued => "等待下载",
         DownloadStatus.Preparing => "正在解析",
-        DownloadStatus.Downloading when HasProgress => $"{Percent:0}%",
+        DownloadStatus.Downloading when HasProgress => $"下载中 {Percent:0}%",
         DownloadStatus.Downloading => "下载中",
+        DownloadStatus.Merging => "正在合并",
+        DownloadStatus.Canceling => "正在取消",
+        DownloadStatus.Canceled => "已取消",
         DownloadStatus.Completed => "已完成",
         DownloadStatus.Failed => "下载失败",
         _ => ""
     };
 
-    public Brush StatusColor => Status switch
+    public string Glyph => Status switch
     {
-        DownloadStatus.Downloading => Working,
-        DownloadStatus.Completed => Success,
-        DownloadStatus.Failed => Failure,
-        _ => Quiet
+        DownloadStatus.Completed => "\uE8B2",
+        DownloadStatus.Failed => "\uE7BA",
+        DownloadStatus.Canceled or DownloadStatus.Canceling => "\uE711",
+        DownloadStatus.Downloading => "\uE896",
+        DownloadStatus.Merging => "\uE895",
+        _ => "\uE823"
     };
+    public Brush IconSurface => Resource(Status == DownloadStatus.Failed ? "ErrorSurface" :
+        IsActive ? "Tint" : "Hover");
+    public Brush StatusColor => Resource(Status switch
+    {
+        DownloadStatus.Downloading or DownloadStatus.Merging or DownloadStatus.Preparing => "Accent",
+        DownloadStatus.Completed => "Success",
+        DownloadStatus.Failed => "Danger",
+        _ => "Muted"
+    });
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -77,12 +121,8 @@ public sealed class DownloadRow : INotifyPropertyChanged
     }
 
     internal static bool IsWaitingOrRunning(DownloadStatus status) =>
-        status is DownloadStatus.Queued or DownloadStatus.Preparing or DownloadStatus.Downloading;
+        status is DownloadStatus.Queued or DownloadStatus.Preparing or DownloadStatus.Downloading or
+            DownloadStatus.Merging or DownloadStatus.Canceling;
 
-    private static Brush Brush(byte red, byte green, byte blue)
-    {
-        var brush = new SolidColorBrush(Color.FromRgb(red, green, blue));
-        brush.Freeze();
-        return brush;
-    }
+    private static Brush Resource(string name) => (Brush)Application.Current.FindResource(name);
 }
