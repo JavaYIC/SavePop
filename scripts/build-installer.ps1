@@ -20,7 +20,7 @@ if (!$CompilerPath) {
     $CompilerPath = if (Test-Path -LiteralPath $portable -PathType Leaf) {
         $portable
     } else {
-        (Get-Command makensis -CommandType Application -ErrorAction Stop).Source
+        (Get-Command makensis -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     }
 }
 $compiler = (Resolve-Path -LiteralPath $CompilerPath).Path
@@ -30,7 +30,10 @@ $fileName = "SavePop-$version-windows-x64-setup.exe"
 $destination = Join-Path $output $fileName
 if (Test-Path -LiteralPath $destination) { throw 'The installer already exists. Choose another output directory.' }
 
-$work = Join-Path $local ("installer-build-" + [Guid]::NewGuid().ToString('N'))
+# NSIS resolves runtime DLL paths against MAX_PATH, even for relative inputs.
+$temp = (Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName.TrimEnd('\')
+$workRoot = if ($local.Length -gt 80 -and $temp.Length -lt $local.Length) { $temp } else { $local }
+$work = Join-Path $workRoot ("installer-build-" + [Guid]::NewGuid().ToString('N'))
 $packages = Join-Path $work 'packages'
 $payload = (New-Item -ItemType Directory -Path (Join-Path $work 'payload') -Force).FullName
 $completed = $false
@@ -72,9 +75,10 @@ try {
     $completed = $true
 } finally {
     if ($completed -and !$IncludeQaInstaller -and
-        (Split-Path -Parent $work) -eq $local -and
+        (Split-Path -Parent $work) -eq $workRoot -and
         (Split-Path -Leaf $work) -match '^installer-build-[a-f0-9]{32}$' -and
-        (Test-Path -LiteralPath $work)) {
+        (Test-Path -LiteralPath $work -PathType Container) -and
+        !((Get-Item -LiteralPath $work -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         Remove-Item -LiteralPath $work -Recurse -Force
     }
 }

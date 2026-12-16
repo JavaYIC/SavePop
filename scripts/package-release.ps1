@@ -20,7 +20,7 @@ $portableSdk = Join-Path $local 'dotnet\dotnet.exe'
 $dotnet = if (Test-Path -LiteralPath $portableSdk) {
     $portableSdk
 } else {
-    (Get-Command dotnet -CommandType Application -ErrorAction Stop).Source
+    (Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 }
 $scratch = Join-Path $local ("release-package-" + [Guid]::NewGuid().ToString('N'))
 $publish = (New-Item -ItemType Directory -Path (Join-Path $scratch 'publish') -Force).FullName

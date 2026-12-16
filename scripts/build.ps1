@@ -16,7 +16,7 @@ $dotnet = if (Test-Path -LiteralPath $localSdk -PathType Leaf) {
 } elseif ($env:DOTNET_ROOT -and (Test-Path -LiteralPath (Join-Path $env:DOTNET_ROOT 'dotnet.exe'))) {
     Join-Path $env:DOTNET_ROOT 'dotnet.exe'
 } else {
-    (Get-Command dotnet -CommandType Application -ErrorAction Stop).Source
+    (Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 }
 
 $appNames = 'LuoDian.App', 'LuoDian.Host'
