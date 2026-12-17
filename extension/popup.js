@@ -12,7 +12,7 @@ function statusMessage(text, state = "") {
 
 function displayMedia(media) {
   const title = media?.title?.trim();
-  const label = title && !/https?:\/\//i.test(title) ? title : LuoDianMedia.webUrl(media?.url)?.hostname;
+  const label = title && !/https?:\/\//i.test(title) ? title : SavePopMedia.webUrl(media?.url)?.hostname;
   mediaTitle.textContent = mediaTitle.title = label || "";
   mediaTitle.hidden = !label;
 }
@@ -26,7 +26,7 @@ async function currentMedia() {
     // Existing tabs may not yet have the content script after installation or reload.
   }
   const current = await chrome.tabs.get(tab.id);
-  const url = LuoDianMedia.videoPage(current.url);
+  const url = SavePopMedia.videoPage(current.url);
   return url ? { url, title: current.title } : null;
 }
 

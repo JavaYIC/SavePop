@@ -14,10 +14,10 @@ using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
-using LuoDian.Core;
+using SavePop.Core;
 using Microsoft.Win32;
 
-namespace LuoDian.App;
+namespace SavePop.App;
 
 public partial class MainWindow : Window
 {
@@ -475,12 +475,49 @@ public partial class MainWindow : Window
 
     private async void RetryDownload(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { DataContext: DownloadRow row })
+        if (sender is Button { DataContext: DownloadRow { CanRetry: true } row })
+            await RetryDownloadAsync(row.Id);
+    }
+
+    private async void RetryWithYouTubeSignIn(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: DownloadRow { CanRetryWithYouTubeSignIn: true } row })
             return;
 
+        const string warning = "请选择你自己的 YouTube 登录文件（Netscape 格式的 cookies.txt）。" +
+            "持有此文件的人可能访问你的账号，请勿分享。\n\n" +
+            "SavePop 仅为本次任务使用该文件，不会自动读取浏览器。继续选择文件吗？";
+        if (MessageBox.Show(this, warning, "使用 YouTube 登录文件重试", MessageBoxButton.YesNo,
+            MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+
+        var picker = new OpenFileDialog
+        {
+            Title = "选择自己的 YouTube 登录文件",
+            Filter = "Netscape 格式的 Cookie 文件 (*.txt)|*.txt",
+            AddToRecent = false,
+            RestoreDirectory = true,
+            DereferenceLinks = false
+        };
         try
         {
-            var result = await queue.RetryAsync(row.Id, windowLifetime.Token);
+            if (picker.ShowDialog(this) == true && row.CanRetryWithYouTubeSignIn && !windowClosed)
+                await RetryDownloadAsync(row.Id, picker.FileName);
+        }
+        catch (Exception error) when (error is ExternalException or IOException or UnauthorizedAccessException)
+        {
+            if (!windowClosed)
+                ShowDownloadFeedback("无法使用该登录文件，请检查文件和读取权限。", isError: true);
+        }
+    }
+
+    private async Task RetryDownloadAsync(Guid id, string? cookieFile = null)
+    {
+        try
+        {
+            var result = cookieFile is null
+                ? await queue.RetryAsync(id, windowLifetime.Token)
+                : await queue.RetryYouTubeAsync(id, cookieFile, windowLifetime.Token);
             if (windowClosed)
                 return;
 

@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
 
-namespace LuoDian.Core;
+namespace SavePop.Core;
 
 // A per-download journal kept beside the part file. It contains only digests and byte counts.
 internal sealed class Mp4ResumeCheckpoint

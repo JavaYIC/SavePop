@@ -41,7 +41,7 @@ try {
     & (Join-Path $PSScriptRoot 'package-release.ps1') -OutputDirectory $packages
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $packages 'SavePop-windows-x64.zip'), (Join-Path $payload 'app'))
-    $fileVersion = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $payload 'app/LuoDian.App.dll')).Version
+    $fileVersion = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $payload 'app/SavePop.dll')).Version
     [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $packages 'SavePop-edge-extension.zip'), (Join-Path $payload 'extension'))
     $options = @{PayloadDirectory = $payload}
     if ($RuntimeDirectory) { $options.RuntimeDirectory = $RuntimeDirectory }
@@ -53,7 +53,7 @@ try {
     $manifest = Join-Path $work 'payload.nsh'
     & (Join-Path $installer 'New-PayloadManifest.ps1') -PayloadDirectory $payload -OutputPath $manifest
     $script = Join-Path $installer 'SavePop.nsi'
-    $icon = Join-Path $project 'src/LuoDian.App/Assets/SavePop.ico'
+    $icon = Join-Path $project 'src/SavePop.App/Assets/SavePop.ico'
     $defines = @("/DPAYLOAD_DIR=$payload", "/DPAYLOAD_MANIFEST=$manifest", "/DSAVEPOP_VERSION=$version",
         "/DSAVEPOP_FILE_VERSION=$fileVersion", "/DAPP_ICON=$icon")
     $built = Join-Path $work $fileName

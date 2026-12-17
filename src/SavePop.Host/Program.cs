@@ -2,14 +2,14 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text.Json;
-using LuoDian.Protocol;
+using SavePop.Protocol;
 
-namespace LuoDian.Host;
+namespace SavePop.Host;
 
 internal static class Program
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private static readonly string AppPath = Path.Combine(AppContext.BaseDirectory, "LuoDian.App.exe");
+    private static readonly string AppPath = Path.Combine(AppContext.BaseDirectory, "SavePop.exe");
 
     private static async Task<int> Main()
     {

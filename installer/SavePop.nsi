@@ -28,9 +28,12 @@ SetCompressor /SOLID lzma
 !endif
 
 !define ARP_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SavePop"
-!define BRIDGE_KEY "Software\Microsoft\Edge\NativeMessagingHosts\com.luodian.download"
+!define BRIDGE_KEY "Software\Microsoft\Edge\NativeMessagingHosts\com.savepop.download"
+!define OLD_BRIDGE_KEY "Software\Microsoft\Edge\NativeMessagingHosts\com.luodian.download"
+!define LEGACY "LuoDian"
 !define OWNER_FILE ".savepop-install"
 !define OWNER_ID "SavePop installer v1"
+!define DESKTOP_EXE "app\SavePop.exe"
 
 Name "SavePop ${SAVEPOP_VERSION}"
 OutFile "${OUTPUT_FILE}"
@@ -51,6 +54,8 @@ Var SetupMutex
 !ifndef QA_NO_INTEGRATION
   Var DesktopMutex
   Var UpdateMutex
+  Var PreviousDesktopMutex
+  Var PreviousUpdateMutex
 !endif
 Var IsReinstall
 
@@ -111,10 +116,16 @@ LangString LaunchLabel ${LANG_SIMPCHINESE} "打开 SavePop"
 !macro DesktopLock
   !ifndef QA_NO_INTEGRATION
     ; Acquire in the same order as the in-app updater.
-    System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\LuoDian.Update.v1") p.s'
+    System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\${LEGACY}.Update.v1") p.s'
+    Pop $PreviousUpdateMutex
+    !insertmacro WaitMutex $PreviousUpdateMutex
+    System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\${LEGACY}.Desktop.v1") p.s'
+    Pop $PreviousDesktopMutex
+    !insertmacro WaitMutex $PreviousDesktopMutex
+    System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\SavePop.Update.v1") p.s'
     Pop $UpdateMutex
     !insertmacro WaitMutex $UpdateMutex
-    System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\LuoDian.Desktop.v1") p.s'
+    System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\SavePop.Desktop.v1") p.s'
     Pop $DesktopMutex
     !insertmacro WaitMutex $DesktopMutex
   !endif
@@ -122,6 +133,16 @@ LangString LaunchLabel ${LANG_SIMPCHINESE} "打开 SavePop"
 
 !macro ReleaseDesktopLock
   !ifndef QA_NO_INTEGRATION
+    ${If} $PreviousDesktopMutex != 0
+      System::Call 'kernel32::ReleaseMutex(p $PreviousDesktopMutex) i'
+      System::Call 'kernel32::CloseHandle(p $PreviousDesktopMutex) i'
+      StrCpy $PreviousDesktopMutex 0
+    ${EndIf}
+    ${If} $PreviousUpdateMutex != 0
+      System::Call 'kernel32::ReleaseMutex(p $PreviousUpdateMutex) i'
+      System::Call 'kernel32::CloseHandle(p $PreviousUpdateMutex) i'
+      StrCpy $PreviousUpdateMutex 0
+    ${EndIf}
     ${If} $DesktopMutex != 0
       System::Call 'kernel32::ReleaseMutex(p $DesktopMutex) i'
       System::Call 'kernel32::CloseHandle(p $DesktopMutex) i'
@@ -182,7 +203,31 @@ LangString LaunchLabel ${LANG_SIMPCHINESE} "打开 SavePop"
   ${Loop}
   !insertmacro CheckFile "${OWNER_FILE}"
   !insertmacro CheckFile "Uninstall.exe"
+  !insertmacro CheckFile "app\com.savepop.download.json"
+  !insertmacro CheckFile "app\savepop-compat.json"
   !insertmacro CheckFile "app\com.luodian.download.json"
+!macroend
+
+; Check and retire exactly the files shipped by the previous installer.
+!macro LegacyBinary action name
+  !if "${action}" == "check"
+    !insertmacro CheckFile "app\${LEGACY}.${name}"
+  !else
+    Delete "$INSTDIR\app\${LEGACY}.${name}"
+  !endif
+!macroend
+
+!macro LegacyBinaries action
+  !insertmacro LegacyBinary "${action}" "App.exe"
+  !insertmacro LegacyBinary "${action}" "App.dll"
+  !insertmacro LegacyBinary "${action}" "App.deps.json"
+  !insertmacro LegacyBinary "${action}" "App.runtimeconfig.json"
+  !insertmacro LegacyBinary "${action}" "Host.exe"
+  !insertmacro LegacyBinary "${action}" "Host.dll"
+  !insertmacro LegacyBinary "${action}" "Host.deps.json"
+  !insertmacro LegacyBinary "${action}" "Host.runtimeconfig.json"
+  !insertmacro LegacyBinary "${action}" "Core.dll"
+  !insertmacro LegacyBinary "${action}" "Protocol.dll"
 !macroend
 
 !macro CheckOwner
@@ -231,6 +276,9 @@ Section "SavePop"
   ${EndIf}
 
   !insertmacro VerifySavePopPayloadPaths
+  ${If} $IsReinstall == 1
+    !insertmacro LegacyBinaries check
+  ${EndIf}
   SetOverwrite on
   ClearErrors
   SetOutPath "$INSTDIR"
@@ -252,7 +300,7 @@ Section "SavePop"
   !ifndef QA_NO_INTEGRATION
     WriteRegStr HKCU "${ARP_KEY}" "DisplayName" "SavePop"
     WriteRegStr HKCU "${ARP_KEY}" "DisplayVersion" "${SAVEPOP_VERSION}"
-    WriteRegStr HKCU "${ARP_KEY}" "DisplayIcon" "$INSTDIR\app\LuoDian.App.exe"
+    WriteRegStr HKCU "${ARP_KEY}" "DisplayIcon" "$INSTDIR\${DESKTOP_EXE}"
     WriteRegStr HKCU "${ARP_KEY}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "${ARP_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegStr HKCU "${ARP_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
@@ -261,27 +309,42 @@ Section "SavePop"
     WriteRegDWORD HKCU "${ARP_KEY}" "NoRepair" 1
     CreateDirectory "$SMPROGRAMS\SavePop"
     SetOutPath "$INSTDIR\app"
-    CreateShortCut "$SMPROGRAMS\SavePop\SavePop.lnk" "$INSTDIR\app\LuoDian.App.exe"
+    CreateShortCut "$SMPROGRAMS\SavePop\SavePop.lnk" "$INSTDIR\${DESKTOP_EXE}"
 
     ReadRegStr $0 HKCU "${BRIDGE_KEY}" ""
-    ${If} $0 == ""
-    ${OrIf} $0 == "$INSTDIR\app\com.luodian.download.json"
+    ReadRegStr $1 HKCU "${OLD_BRIDGE_KEY}" ""
+    ${If} $0 != ""
+    ${AndIf} $0 != "$INSTDIR\app\com.savepop.download.json"
+      DetailPrint "$(BridgePreserved)"
+    ${ElseIf} $0 == ""
+    ${AndIf} $1 != ""
+    ${AndIf} $1 != "$INSTDIR\app\com.luodian.download.json"
+    ${AndIf} $1 != "$INSTDIR\app\savepop-compat.json"
+      DetailPrint "$(BridgePreserved)"
+    ${Else}
       nsExec::ExecToLog '"$WINDIR\SysNative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$INSTDIR\app\register-edge.ps1" -ExtensionDirectory "$INSTDIR\extension"'
       Pop $0
       ${If} $0 != 0
         DetailPrint "$(BridgeFailed)"
       ${EndIf}
-    ${Else}
-      DetailPrint "$(BridgePreserved)"
     ${EndIf}
   !endif
+  ${If} $IsReinstall == 1
+    !insertmacro LegacyBinaries remove
+    !ifndef QA_NO_INTEGRATION
+      ReadRegStr $0 HKCU "${OLD_BRIDGE_KEY}" ""
+      ${If} $0 == "$INSTDIR\app\savepop-compat.json"
+        Delete "$INSTDIR\app\com.luodian.download.json"
+      ${EndIf}
+    !endif
+  ${EndIf}
   !insertmacro ReleaseDesktopLock
 SectionEnd
 
 !ifndef QA_NO_INTEGRATION
 Function LaunchSavePop
   SetOutPath "$INSTDIR\app"
-  Exec '"$INSTDIR\app\LuoDian.App.exe"'
+  Exec '"$INSTDIR\${DESKTOP_EXE}"'
 FunctionEnd
 !endif
 
@@ -302,6 +365,8 @@ Section "Uninstall"
 
   ; The manifest is generated at install time, not part of the file list.
   ClearErrors
+  Delete "$INSTDIR\app\com.savepop.download.json"
+  Delete "$INSTDIR\app\savepop-compat.json"
   Delete "$INSTDIR\app\com.luodian.download.json"
   !insertmacro DeleteSavePopFiles
   ${If} ${Errors}
@@ -311,8 +376,13 @@ Section "Uninstall"
 
   !ifndef QA_NO_INTEGRATION
     ReadRegStr $0 HKCU "${BRIDGE_KEY}" ""
-    ${If} $0 == "$INSTDIR\app\com.luodian.download.json"
+    ${If} $0 == "$INSTDIR\app\com.savepop.download.json"
       DeleteRegKey HKCU "${BRIDGE_KEY}"
+    ${EndIf}
+    ReadRegStr $0 HKCU "${OLD_BRIDGE_KEY}" ""
+    ${If} $0 == "$INSTDIR\app\savepop-compat.json"
+    ${OrIf} $0 == "$INSTDIR\app\com.luodian.download.json"
+      DeleteRegKey HKCU "${OLD_BRIDGE_KEY}"
     ${EndIf}
     ReadRegStr $0 HKCU "${ARP_KEY}" "InstallLocation"
     ${If} $0 == "$INSTDIR"

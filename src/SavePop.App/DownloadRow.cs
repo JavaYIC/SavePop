@@ -1,9 +1,9 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Media;
-using LuoDian.Core;
+using SavePop.Core;
 
-namespace LuoDian.App;
+namespace SavePop.App;
 
 public sealed class DownloadRow : INotifyPropertyChanged
 {
@@ -23,6 +23,7 @@ public sealed class DownloadRow : INotifyPropertyChanged
     public bool CanCancel => Status is DownloadStatus.Queued or DownloadStatus.Preparing or
         DownloadStatus.Downloading or DownloadStatus.Merging;
     public bool CanRetry => state.CanRetry && Status is (DownloadStatus.Failed or DownloadStatus.Canceled);
+    public bool CanRetryWithYouTubeSignIn => HasError && CanRetry && state.RequiresYouTubeSignIn;
     public bool IsActive => IsWaitingOrRunning(Status);
     public DateTimeOffset SortTime => state.CompletedAt ?? state.CreatedAt;
     public string AccessibleName => HasError ? $"{Title}，{StatusLabel}，{Error}" : $"{Title}，{StatusLabel}";
@@ -34,7 +35,8 @@ public sealed class DownloadRow : INotifyPropertyChanged
         get
         {
             if (Status == DownloadStatus.Downloading && FormatTransfer() is { } transfer)
-                return transfer;
+                return state.Detail is { } stage && (stage.Contains("分片") || stage == "正在下载音频")
+                    ? $"{stage}  ·  {transfer}" : transfer;
 
             if (IsActive && !string.IsNullOrWhiteSpace(state.Detail))
             {

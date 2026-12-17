@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <AssemblyName>SavePop</AssemblyName>
+    <RootNamespace>SavePop.App</RootNamespace>
     <AssemblyTitle>SavePop</AssemblyTitle>
     <Product>SavePop</Product>
     <ApplicationIcon>Assets\SavePop.ico</ApplicationIcon>
@@ -18,6 +20,6 @@
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\LuoDian.Core\LuoDian.Core.csproj" />
+    <ProjectReference Include="..\SavePop.Core\SavePop.Core.csproj" />
   </ItemGroup>
 </Project>

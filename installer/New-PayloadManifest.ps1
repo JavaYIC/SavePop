@@ -31,7 +31,10 @@ function Read-Payload([string]$Directory) {
 }
 
 Read-Payload $root
-if ('app\LuoDian.App.exe' -notin $files -or 'app\register-edge.ps1' -notin $files -or
+if ('app\SavePop.exe' -notin $files -or 'app\SavePop.dll' -notin $files -or
+    'app\SavePop.Host.exe' -notin $files -or 'app\SavePop.Host.dll' -notin $files -or
+    'app\SavePop.Core.dll' -notin $files -or 'app\SavePop.Protocol.dll' -notin $files -or
+    'app\register-edge.ps1' -notin $files -or
     'dotnet\dotnet.exe' -notin $files -or 'extension\manifest.json' -notin $files -or
     'licenses\dotnet-LICENSE.txt' -notin $files) {
     throw 'The install payload does not contain the expected app, browser extension, runtime and licenses.'

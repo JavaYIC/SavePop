@@ -9,22 +9,39 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using LuoDian.App;
-using LuoDian.Core;
+using System.Xml.Linq;
+using SavePop.App;
+using SavePop.Core;
 
 internal static class DesktopChecks
 {
+    // Pumping WPF's dispatcher also invokes App.OnStartup. Load the real theme without
+    // opening user history, claiming the desktop mutex or starting a second pipe server.
+    private static Application CreateTestApplication()
+    {
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        using var stream = typeof(DesktopChecks).Assembly.GetManifestResourceStream("SavePop.App.xaml")
+            ?? throw new InvalidOperationException("Missing desktop theme.");
+        var root = XElement.Load(stream);
+        var resources = root.Element(root.Name.Namespace + "Application.Resources")
+            ?? throw new InvalidOperationException("Missing application resources.");
+        var dictionary = new XElement(root.Name.Namespace + "ResourceDictionary",
+            root.Attributes().Where(attribute => attribute.IsNamespaceDeclaration), resources.Elements());
+        app.Resources = (ResourceDictionary)XamlReader.Parse(dictionary.ToString());
+        return app;
+    }
+
     [STAThread]
     private static void Main(string[] args)
     {
         var root = args.Length == 0 ? Path.GetTempPath() : Path.GetFullPath(args[0]);
         var run = Directory.CreateDirectory(Path.Combine(root, $"desktop-{Guid.NewGuid():N}")).FullName;
         Console.WriteLine(run);
-        var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        app.InitializeComponent();
+        var app = CreateTestApplication();
         // The harness pumps the dispatcher manually instead of entering Application.Run.
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
         string media = Path.Combine(run, "media");
@@ -86,6 +103,8 @@ internal static class DesktopChecks
             Check(((DownloadRow)list.Items[0]).Id == first.Id, "newest completion first");
             Check(ActionFor(first.Id, "在文件夹中显示").IsVisible, "completed file action");
             Check(ActionFor(failed.Id, "重试下载").IsVisible, "recoverable failure action");
+            const string signInAction = "使用 YouTube 登录文件重试";
+            Check(!ActionFor(failed.Id, signInAction).IsVisible, "ordinary failure hides YouTube sign-in");
             foreach (var (width, height) in new[] { (700, 460), (1024, 670), (1440, 900) })
             {
                 window.Width = width;
@@ -113,6 +132,36 @@ internal static class DesktopChecks
                 window.SetAvailableUpdate(null);
                 all.IsChecked = true;
             }
+            // Exercise the same recycled template without opening a file picker or reading a session.
+            var previousSize = new Size(window.Width, window.Height);
+            window.Width = 700;
+            window.Height = 460;
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
+            var retryRow = list.Items.Cast<DownloadRow>().Single(row => row.Id == failed.Id);
+            var signIn = failed with
+            {
+                Url = "https://www.youtube.com/watch",
+                RetryUrl = "https://www.youtube.com/watch?v=abcdefghijk",
+                Detail = "YouTube 要求登录或验证。可在网页完成验证后选择登录重试。",
+                CanRetry = true,
+                RequiresYouTubeSignIn = true
+            };
+            retryRow.Update(signIn);
+            var login = ActionFor(failed.Id, signInAction);
+            var retry = ActionFor(failed.Id, "重试下载");
+            Check(Fits(login, window) && Fits(retry, window) && login.IsEnabled && retry.IsEnabled &&
+                retry.TranslatePoint(new Point(0, retry.ActualHeight), window).Y <= login.TranslatePoint(new Point(), window).Y,
+                "YouTube sign-in and ordinary retry fit at minimum width");
+            Render(window, Path.Combine(run, "youtube-sign-in-700.png"));
+            retryRow.Update(signIn with { CanRetry = false });
+            Check(!ActionFor(failed.Id, signInAction).IsVisible, "non-retryable failure hides YouTube sign-in");
+            retryRow.Update(signIn with { Status = DownloadStatus.Canceled });
+            Check(!ActionFor(failed.Id, signInAction).IsVisible && ActionFor(failed.Id, "重试下载").IsVisible,
+                "canceled task only offers ordinary retry");
+            retryRow.Update(failed with { CanRetry = true });
+            window.Width = previousSize.Width;
+            window.Height = previousSize.Height;
             settings.IsChecked = true;
             Get<ComboBox>("VideoQualityBox").IsDropDownOpen = true;
             window.UpdateLayout();
@@ -166,7 +215,9 @@ internal static class DesktopChecks
     private static SavePopUpdate CheckReleaseSelection(MainWindow window, Button button)
     {
         Check(button.Visibility == Visibility.Collapsed, "update hidden before a release is found");
-        string repository = typeof(MainWindow).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+        var desktopAssembly = typeof(MainWindow).Assembly;
+        Check(desktopAssembly.GetName().Name == "SavePop", "desktop app builds as SavePop.exe");
+        string repository = desktopAssembly.GetCustomAttributes<AssemblyMetadataAttribute>()
             .Single(attribute => attribute.Key == "SavePopRepository").Value!;
         var service = new SavePopUpdateService(repository, AppContext.BaseDirectory);
         var installed = new Version(1, 0, 0, 0);
@@ -302,7 +353,12 @@ internal static class DesktopChecks
         {
             Rect bounds = new(0, 0, width, height);
             context.DrawRectangle(Brushes.White, null, bounds);
-            context.DrawRectangle(new VisualBrush(content), null, bounds);
+            // Exclude off-screen children retained by the virtualizing list after a resize.
+            context.DrawRectangle(new VisualBrush(content)
+            {
+                ViewboxUnits = BrushMappingMode.Absolute,
+                Viewbox = bounds
+            }, null, bounds);
         }
         var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(visual);

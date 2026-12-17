@@ -8,7 +8,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace LuoDian.App;
+namespace SavePop.App;
 
 internal sealed record SavePopUpdate(Version Version, string Tag, long Size, string Sha256);
 
@@ -21,9 +21,9 @@ internal sealed class SavePopUpdateService(string repository, string installDire
 
     private static readonly string[] UpdateFiles =
     [
-        "LuoDian.App.exe", "LuoDian.App.dll", "LuoDian.App.deps.json", "LuoDian.App.runtimeconfig.json",
-        "LuoDian.Host.exe", "LuoDian.Host.dll", "LuoDian.Host.deps.json", "LuoDian.Host.runtimeconfig.json",
-        "LuoDian.Core.dll", "LuoDian.Protocol.dll", HelperName
+        "SavePop.exe", "SavePop.dll", "SavePop.deps.json", "SavePop.runtimeconfig.json",
+        "SavePop.Host.exe", "SavePop.Host.dll", "SavePop.Host.deps.json", "SavePop.Host.runtimeconfig.json",
+        "SavePop.Core.dll", "SavePop.Protocol.dll", HelperName
     ];
 
     private static readonly HttpClient Client = new(new SocketsHttpHandler
@@ -231,7 +231,7 @@ internal sealed class SavePopUpdateService(string repository, string installDire
 
         try
         {
-            var installedVersion = AssemblyName.GetAssemblyName(Path.Combine(payload, "LuoDian.App.dll")).Version;
+            var installedVersion = AssemblyName.GetAssemblyName(Path.Combine(payload, "SavePop.dll")).Version;
             if (installedVersion is null || Normalize(installedVersion) != version)
                 throw new InvalidDataException("更新包中的 SavePop 版本与 GitHub Releases 标注的版本不一致。");
         }

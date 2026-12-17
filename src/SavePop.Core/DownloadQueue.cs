@@ -2,9 +2,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using static LuoDian.Protocol.BridgeFrames;
+using static SavePop.Protocol.BridgeFrames;
 
-namespace LuoDian.Core;
+namespace SavePop.Core;
 
 public sealed record DownloadRequest(string Url, string? Title = null);
 
@@ -21,7 +21,7 @@ public sealed record DownloadState(
     [property: JsonIgnore] double? BytesPerSecond = null,
     [property: JsonIgnore] TimeSpan? EstimatedRemaining = null,
     [property: JsonIgnore] bool CanRetry = false,
-    string? RetryUrl = null, DownloadPreferences? Preferences = null);
+    string? RetryUrl = null, DownloadPreferences? Preferences = null, bool RequiresYouTubeSignIn = false);
 
 internal sealed record DownloadProgress(DownloadStatus Status, double? Percent = null,
     double? BytesPerSecond = null, TimeSpan? EstimatedRemaining = null, string? Detail = null,
@@ -35,6 +35,8 @@ public sealed class DownloadQueue : IAsyncDisposable
         public Uri Source { get; } = source;
         public string Key { get; } = key;
         public DownloadPreferences Preferences { get; } = preferences;
+        // One explicitly selected login file for this attempt only. Never part of download history.
+        public string? YouTubeSessionFile { get; init; }
         public CancellationTokenSource Stop { get; } = new();
         public LinkedListNode<Job>? PendingNode { get; set; }
         public Task? Execution { get; set; }
@@ -175,7 +177,15 @@ public sealed class DownloadQueue : IAsyncDisposable
         }, cancellationToken);
     }
 
-    public Task<BridgeReply> RetryAsync(Guid id, CancellationToken cancellationToken = default)
+    public Task<BridgeReply> RetryAsync(Guid id, CancellationToken cancellationToken = default) =>
+        RetryCoreAsync(id, null, cancellationToken);
+
+    public Task<BridgeReply> RetryYouTubeAsync(Guid id, string selectedFile, CancellationToken cancellationToken = default) =>
+        string.IsNullOrWhiteSpace(selectedFile)
+            ? Task.FromResult(new BridgeReply(false, "请先选择 YouTube 登录文件。"))
+            : RetryCoreAsync(id, selectedFile, cancellationToken);
+
+    private Task<BridgeReply> RetryCoreAsync(Guid id, string? selectedFile, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         return ScheduleAsync(() =>
@@ -186,6 +196,14 @@ public sealed class DownloadQueue : IAsyncDisposable
                 return new BridgeReply(false, "此任务无法重试，请从网页重新发起下载。");
             }
 
+            if (selectedFile is not null)
+            {
+                // A launch URL can contain arbitrary query parameters. Only pass a canonical watch URL.
+                if (!row.RequiresYouTubeSignIn || row.Status != DownloadStatus.Failed || !IsYouTube(source) ||
+                    ReadSource(GetSafeRetryUrl(source)) is not { } watch)
+                    return new BridgeReply(false, "此任务不支持 YouTube 登录重试。");
+                source = watch;
+            }
             var retryPreferences = row.Preferences ?? preferences;
             return QueueJob(source, row with
             {
@@ -194,9 +212,10 @@ public sealed class DownloadQueue : IAsyncDisposable
                 Detail = null,
                 FilePath = null,
                 CanRetry = false,
+                RequiresYouTubeSignIn = false,
                 CompletedAt = null,
                 Preferences = retryPreferences
-            }, retryPreferences);
+            }, retryPreferences, selectedFile);
         }, cancellationToken);
     }
 
@@ -248,7 +267,8 @@ public sealed class DownloadQueue : IAsyncDisposable
     }
 
     // The caller holds gate until both the durable queue record and the live job are in place.
-    private BridgeReply QueueJob(Uri source, DownloadState row, DownloadPreferences jobPreferences)
+    private BridgeReply QueueJob(Uri source, DownloadState row, DownloadPreferences jobPreferences,
+        string? youTubeSessionFile = null)
     {
         if (closing || shutdown is not null)
             return new(false, "SavePop 正在关闭，请稍后重试。");
@@ -279,7 +299,7 @@ public sealed class DownloadQueue : IAsyncDisposable
         }
 
         orderedIds = null;
-        var job = new Job(row.Id, source, key, jobPreferences);
+        var job = new Job(row.Id, source, key, jobPreferences) { YouTubeSessionFile = youTubeSessionFile };
         active.Add(job.Id, job);
         activeSources.Add(key);
         job.PendingNode = pending.AddLast(job);
@@ -304,6 +324,7 @@ public sealed class DownloadQueue : IAsyncDisposable
     {
         string? result = null;
         string? error = null;
+        bool requiresYouTubeSignIn = false;
         try
         {
             job.Stop.Token.ThrowIfCancellationRequested();
@@ -323,7 +344,7 @@ public sealed class DownloadQueue : IAsyncDisposable
                     },
                     BytesPerSecond = progress.BytesPerSecond,
                     EstimatedRemaining = progress.EstimatedRemaining
-                }), job.Stop.Token).ConfigureAwait(false);
+                }), job.Stop.Token, job.YouTubeSessionFile).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (job.Stop.IsCancellationRequested)
         {
@@ -332,6 +353,7 @@ public sealed class DownloadQueue : IAsyncDisposable
         catch (DownloadException exception)
         {
             error = exception.Message;
+            requiresYouTubeSignIn = exception.RequiresYouTubeSignIn && IsYouTube(job.Source);
         }
         catch (UnauthorizedAccessException)
         {
@@ -360,7 +382,8 @@ public sealed class DownloadQueue : IAsyncDisposable
             else if (job.UserCanceled)
                 SetTerminalState(job, DownloadStatus.Canceled, "已取消下载。");
             else
-                SetTerminalState(job, DownloadStatus.Failed, error ?? "下载失败，请重试。");
+                SetTerminalState(job, DownloadStatus.Failed, error ?? "下载失败，请重试。",
+                    requiresYouTubeSignIn: requiresYouTubeSignIn);
 
             PersistTerminalStates();
             RemoveActiveJob(job);
@@ -390,7 +413,8 @@ public sealed class DownloadQueue : IAsyncDisposable
         activeSources.Remove(job.Key);
     }
 
-    private void SetTerminalState(Job job, DownloadStatus status, string? detail = null, string? filePath = null)
+    private void SetTerminalState(Job job, DownloadStatus status, string? detail = null, string? filePath = null,
+        bool requiresYouTubeSignIn = false)
     {
         bool completed = status == DownloadStatus.Completed;
         if (completed)
@@ -406,6 +430,7 @@ public sealed class DownloadQueue : IAsyncDisposable
             Status = status,
             Detail = detail,
             FilePath = filePath,
+            RequiresYouTubeSignIn = requiresYouTubeSignIn,
             Percent = completed ? 100 : null,
             CompletedAt = completed ? DateTimeOffset.UtcNow : null,
             BytesPerSecond = null,
@@ -544,6 +569,7 @@ public sealed class DownloadQueue : IAsyncDisposable
             CompletedAt = completed ? row.CompletedAt : null,
             FilePath = completed ? row.FilePath : null,
             RetryUrl = retryUrl,
+            RequiresYouTubeSignIn = row.RequiresYouTubeSignIn && source is not null && IsYouTube(source) && retryUrl is not null,
             CanRetry = retryUrl is not null && row.Status is DownloadStatus.Failed or DownloadStatus.Canceled
         };
     }

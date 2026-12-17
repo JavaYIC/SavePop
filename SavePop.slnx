@@ -1,9 +1,9 @@
 <Solution>
   <Folder Name="/src/">
-    <Project Path="src/LuoDian.App/LuoDian.App.csproj" />
-    <Project Path="src/LuoDian.Core/LuoDian.Core.csproj" />
-    <Project Path="src/LuoDian.Host/LuoDian.Host.csproj" />
-    <Project Path="src/LuoDian.Protocol/LuoDian.Protocol.csproj" />
+    <Project Path="src/SavePop.App/SavePop.App.csproj" />
+    <Project Path="src/SavePop.Core/SavePop.Core.csproj" />
+    <Project Path="src/SavePop.Host/SavePop.Host.csproj" />
+    <Project Path="src/SavePop.Protocol/SavePop.Protocol.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/BridgeChecks/BridgeChecks.csproj" />

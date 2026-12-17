@@ -65,5 +65,5 @@
     return pageUrl.href;
   }
 
-  globalThis.LuoDianMedia = Object.freeze({ webUrl, videoPage, downloadAddress });
+  globalThis.SavePopMedia = Object.freeze({ webUrl, videoPage, downloadAddress });
 })();

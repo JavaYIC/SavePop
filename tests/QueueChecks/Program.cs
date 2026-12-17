@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
-using LuoDian.Core;
+using SavePop.Core;
 
 // All fixture state and traffic stay inside this process's own directory and loopback listener.
 var root = Directory.CreateTempSubdirectory("SavePop-queue-");
@@ -12,6 +12,7 @@ var origin = $"http://{listener.LocalEndpoint}";
 var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 try
 {
+    await StorageChecks.Run(root, Check);
     await RecoverHistory();
     await InvalidHistory();
     await CheckShutdown();
@@ -61,12 +62,14 @@ async Task InvalidHistory()
     var youtube = Row("mobile") with
     {
         Url = "https://m.youtube.com/watch",
-        RetryUrl = "https://www.youtube.com/watch?v=abcdefghijk"
+        RetryUrl = "https://www.youtube.com/watch?v=abcdefghijk",
+        RequiresYouTubeSignIn = true
     };
     var bilibili = Row("multipart") with
     {
         Url = "https://www.bilibili.com/video/BV1234567890",
-        RetryUrl = "https://www.bilibili.com/video/BV1234567890?p=2&extra=test"
+        RetryUrl = "https://www.bilibili.com/video/BV1234567890?p=2&extra=test",
+        RequiresYouTubeSignIn = true
     };
     var unsafeFile = Row("file", DownloadStatus.Completed) with { FilePath = "relative.mp4" };
     object?[] data = [first, first, null, new { id = "bad" }, Row("unknown", (DownloadStatus)99),
@@ -82,6 +85,10 @@ async Task InvalidHistory()
         "damaged preferences, mismatched retry URL and relative file path rejected");
     Check(rows[youtube.Id].CanRetry && rows[bilibili.Id].RetryUrl == bilibili.Url + "?p=2",
         "canonical YouTube and multipart Bilibili retries preserved");
+    Check(rows[youtube.Id].RequiresYouTubeSignIn && !rows[bilibili.Id].RequiresYouTubeSignIn &&
+        !(await queue.RetryYouTubeAsync(bilibili.Id, Path.Combine(directory, "unused.txt"))).Ok &&
+        !(await queue.RetryYouTubeAsync(youtube.Id, "")).Ok,
+        "login retry restricted to flagged YouTube jobs with explicit file selection");
 }
 
 async Task CheckShutdown()

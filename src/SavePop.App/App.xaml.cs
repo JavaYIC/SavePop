@@ -2,9 +2,9 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
-using LuoDian.Core;
+using SavePop.Core;
 
-namespace LuoDian.App;
+namespace SavePop.App;
 
 public partial class App : Application
 {
@@ -19,7 +19,7 @@ public partial class App : Application
         base.OnStartup(e);
         try
         {
-            instanceMutex = new Mutex(false, @"Local\LuoDian.Desktop.v1");
+            instanceMutex = new Mutex(false, @"Local\SavePop.Desktop.v1");
             try
             {
                 ownsMutex = instanceMutex.WaitOne(0);
@@ -35,13 +35,20 @@ public partial class App : Application
                 return;
             }
 
-            var data = DirectoryOverride("LUODIAN_DATA_DIR",
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LuoDian"));
-            var tools = DirectoryOverride("LUODIAN_TOOLS_DIR", Path.Combine(AppContext.BaseDirectory, "tools"));
-            var settings = new SavePopSettingsStore(data, Path.Combine(DownloadsFolder(), "LuoDian"),
-                Environment.GetEnvironmentVariable("LUODIAN_DOWNLOADS_DIR"));
+            if (SavePopStorage.DirectoryOverride("DATA_DIR") is null && SavePopStorage.PreviousAppRunning())
+            {
+                MessageBox.Show("请先退出旧版 SavePop，再打开新版以迁移下载记录。", "SavePop",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+                Shutdown();
+                return;
+            }
 
-            queue = new DownloadQueue(data, settings.Current.DownloadsDirectory, tools);
+            var paths = SavePopStorage.Open(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), DownloadsFolder());
+            var tools = SavePopStorage.DirectoryOverride("TOOLS_DIR") ?? Path.Combine(AppContext.BaseDirectory, "tools");
+            var settings = new SavePopSettingsStore(paths.Data, paths.Downloads, paths.DownloadsOverride);
+
+            queue = new DownloadQueue(paths.Data, settings.Current.DownloadsDirectory, tools);
             queue.UpdatePreferences(new DownloadPreferences(
                 settings.Current.DownloadsDirectory, settings.Current.MaximumVideoHeight,
                 settings.Current.MaximumConcurrentDownloads));
@@ -91,12 +98,6 @@ public partial class App : Application
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
             or NotSupportedException)
         { }
-    }
-
-    private static string DirectoryOverride(string name, string defaultPath)
-    {
-        var configured = Environment.GetEnvironmentVariable(name);
-        return string.IsNullOrWhiteSpace(configured) ? defaultPath : Path.GetFullPath(configured);
     }
 
     private static string DownloadsFolder()

@@ -13,17 +13,17 @@
 - [dotnet/wpf](https://github.com/dotnet/wpf)
 - [Microsoft 的 .NET 许可信息](https://github.com/dotnet/core/blob/main/license-information.md)
 
-## yt-dlp 2026.11.23
+## yt-dlp 2026.12.12
 
-这是未经修改的 [yt-dlp Windows x64 官方发行文件](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23)。yt-dlp 自身的许可见 `yt-dlp-LICENSE.txt`。包含第三方组件的官方 PyInstaller 可执行文件整体适用 GPL v3 或更新版本，全文见 `GPL-3.0.txt`，各组件的声明见 `yt-dlp-THIRD_PARTY_LICENSES.txt`。
+这是未经修改的 [yt-dlp Windows x64 官方发行文件](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12)。yt-dlp 自身的许可见 `yt-dlp-LICENSE.txt`。包含第三方组件的官方 PyInstaller 可执行文件整体适用 GPL v3 或更新版本，全文见 `GPL-3.0.txt`，各组件的声明见 `yt-dlp-THIRD_PARTY_LICENSES.txt`。
 
 对应版本的源码和构建文件
 
-- [yt-dlp 2026.11.23 源码](https://github.com/yt-dlp/yt-dlp/tree/2026.11.23)
-- [官方 Windows 发行文件构建流程及其配置](https://github.com/yt-dlp/yt-dlp/blob/2026.11.23/.github/workflows/build.yml)
-- [对应版本的 YouTube EJS 组件](https://github.com/yt-dlp/ejs/tree/0.8.0)
-- [所用 Python 3.14.10 的源码](https://www.python.org/downloads/release/python-31410/)
-- Python 依赖的上游版权、项目地址和分发许可见 `yt-dlp-THIRD_PARTY_LICENSES.txt`。发行文件报告的主要可选依赖版本包括 PyCryptodome 3.24.2、Brotli 1.2.1、certifi 2026.10.23、curl_cffi 0.17.0、Mutagen 1.48.1、requests 2.34.2、urllib3 2.8.0、websockets 17.4 和 yt-dlp-ejs 0.8.0。
+- [yt-dlp 2026.12.12 源码](https://github.com/yt-dlp/yt-dlp/tree/2026.12.12)
+- [官方 Windows 发行文件构建流程及其配置](https://github.com/yt-dlp/yt-dlp/blob/2026.12.12/.github/workflows/build.yml)
+- [对应版本的 YouTube EJS 组件](https://github.com/yt-dlp/ejs/tree/0.9.0)
+- [所用 Python 3.14.11 的源码](https://www.python.org/downloads/release/python-31411/)
+- Python 依赖的上游版权、项目地址和分发许可见 `yt-dlp-THIRD_PARTY_LICENSES.txt`。发行文件报告的主要可选依赖版本包括 PyCryptodome 3.24.2、Brotli 1.2.1、certifi 2026.11.20、curl_cffi 0.17.0、Mutagen 1.48.1、requests 2.34.2、urllib3 2.8.0、websockets 17.4 和 yt-dlp-ejs 0.9.0。
 
 ## FFmpeg 和 ffprobe 9.1 Essentials
 

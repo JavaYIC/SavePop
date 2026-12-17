@@ -7,6 +7,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/LuoDian.App/LuoDian.App.csproj" />
+    <ProjectReference Include="../../src/SavePop.App/SavePop.App.csproj" />
+    <EmbeddedResource Include="../../src/SavePop.App/App.xaml" LogicalName="SavePop.App.xaml" />
   </ItemGroup>
 </Project>

@@ -1,4 +1,6 @@
-The floating button's hover animation incorporates a design by barisdogansutcu.
+The current glass button adapts a FreeFrontend CSS example supplied by the user.
+
+The previous floating button incorporated a design by barisdogansutcu.
 Source: https://uiverse.io/barisdogansutcu/big-moose-69
 
 MIT License

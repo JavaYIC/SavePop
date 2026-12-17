@@ -1,7 +1,7 @@
 using System.IO;
 using System.Text.Json;
 
-namespace LuoDian.App;
+namespace SavePop.App;
 
 public sealed record SavePopSettings(
     string DownloadsDirectory, int? MaximumVideoHeight = null, bool CheckUpdatesAutomatically = true,

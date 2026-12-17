@@ -1,12 +1,12 @@
 using System.Buffers.Binary;
 
-namespace LuoDian.Protocol;
+namespace SavePop.Protocol;
 
 public sealed record BridgeRequest(string? Action, string? Url, string? Title);
 
 public static class BridgeFrames
 {
-    public const string PipeName = "LuoDian.Downloads.v1";
+    public const string PipeName = "SavePop.Downloads.v1";
     public const int MaxMessageBytes = 16 * 1024;
     public const int MaxSourceLength = 8192;
 

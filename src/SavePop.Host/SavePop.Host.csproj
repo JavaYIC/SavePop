@@ -6,6 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\LuoDian.Protocol\LuoDian.Protocol.csproj" />
+    <ProjectReference Include="..\SavePop.Protocol\SavePop.Protocol.csproj" />
   </ItemGroup>
 </Project>

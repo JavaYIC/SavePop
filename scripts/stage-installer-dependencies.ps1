@@ -73,7 +73,7 @@ function Get-LicenceText([string] $Name, [uri] $Source, [string] $Sha256) {
 
 $toolFiles = @(
     @{ Name = 'yt-dlp.exe'; Path = Join-Path $tools 'yt-dlp.exe'
-       Sha256 = '622ED48023CAC1DAA52A3BF3A6AC38F03514DE214B5F0FA069389FD0F6D17E5C' }
+       Sha256 = '4ECF269CF8D492DF9A1E5C8B52658A2B531BB18CB7739045229707FA3D8C76B6' }
     @{ Name = 'ffmpeg.exe'; Path = Join-Path $tools 'ffmpeg.exe'
        Sha256 = 'ED8F66CB877087A96F5BBB40A2944F0E764F2AD8870D5CB647360D912E62BC07' }
     @{ Name = 'ffprobe.exe'; Path = Join-Path $tools 'ffprobe.exe'
@@ -126,13 +126,13 @@ $noticeDownloads = @(
         Sha256 = '0D3371E921EA91519C5FB046F169EB2FB3AC3A9CEE53D06A7E87604425DC491B'
     }
     @{
-        Name = 'yt-dlp-2026.11.23-LICENSE.txt'; Destination = 'yt-dlp-LICENSE.txt'
-        Source = 'https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.11.23/LICENSE'
+        Name = 'yt-dlp-2026.12.12-LICENSE.txt'; Destination = 'yt-dlp-LICENSE.txt'
+        Source = 'https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.12/LICENSE'
         Sha256 = '7E12E5DF4BAE12CB21581BA157CED20E1986A0508DD10D0E8A4AB9A4CF94E85C'
     }
     @{
-        Name = 'yt-dlp-2026.11.23-THIRD_PARTY_LICENSES.txt'; Destination = 'yt-dlp-THIRD_PARTY_LICENSES.txt'
-        Source = 'https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.11.23/THIRD_PARTY_LICENSES.txt'
+        Name = 'yt-dlp-2026.12.12-THIRD_PARTY_LICENSES.txt'; Destination = 'yt-dlp-THIRD_PARTY_LICENSES.txt'
+        Source = 'https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.12/THIRD_PARTY_LICENSES.txt'
         Sha256 = '510233B06AB5222B087D3384AC82EE3F369FDE9991FB71E08175D88B72383584'
     }
 )

@@ -31,9 +31,9 @@ try {
         [Environment]::SetEnvironmentVariable($name, $settings[$name], 'Process')
     }
     $out = New-Item -ItemType Directory -Path (Join-Path $local 'qa/desktop') -Force
-    Invoke-Checked $sdk @('restore', 'LuoDian.slnx', '--configfile', 'scripts/NuGet.Config')
-    Invoke-Checked $sdk @('format', 'LuoDian.slnx', '--verify-no-changes', '--no-restore')
-    Invoke-Checked $sdk @('build', 'LuoDian.slnx', '-c', 'Release', '--no-restore', '-warnaserror')
+    Invoke-Checked $sdk @('restore', 'SavePop.slnx', '--configfile', 'scripts/NuGet.Config')
+    Invoke-Checked $sdk @('format', 'SavePop.slnx', '--verify-no-changes', '--no-restore')
+    Invoke-Checked $sdk @('build', 'SavePop.slnx', '-c', 'Release', '--no-restore', '-warnaserror')
     foreach ($test in 'BridgeChecks', 'QueueChecks', 'MediaChecks', 'DesktopChecks') {
         $arguments = @('run', '--project', "tests/$test", '--no-build', '-c', 'Release')
         if ($test -eq 'MediaChecks') { $arguments += @('--', $Ffmpeg) }

@@ -1,0 +1,109 @@
+using SavePop.Core;
+
+internal static class YouTubeChecks
+{
+    public static void Run(string sandbox, Action<bool, string> check)
+    {
+        var args = VideoDownloader.GetSelectionArguments(1080, true);
+        check(args.Contains("res,fps,proto,vbr,abr") && args.Any(s => s.Contains("height<=1080")),
+            "YouTube respects quality cap and ranks resolution and fps before transport");
+        check(VideoDownloader.GetSelectionArguments(null).Contains("res,fps,vbr,abr"), "other sites retain original sort");
+
+        const string tracks = """
+            [{"format_id":"401","protocol":"https","vcodec":"av01","filesize":900000},
+            {"format_id":"140","protocol":"https","vcodec":"none","filesize":100000}]
+            """;
+        var direct = new YouTubeAttempt();
+        direct.Progress.ReadPlan("2160:60:https+https:" + tracks);
+        check(direct.Progress.Read("401:450000:900000:100000:NA:NA:downloading:av01")?.Percent == 45,
+            "whole-task denominator includes audio");
+        check(direct.Progress.Read("401:450000:900000:100000:NA:NA:downloading:av01")?.EstimatedRemaining ==
+            TimeSpan.FromSeconds(5.5), "remaining time includes pending audio");
+        check(direct.Progress.Read("401:900000:900000:NA:NA:NA:finished:av01")?.Percent == 90,
+            "video finished while audio is still pending");
+        check(direct.Progress.Read("140:50000:100000:10000:NA:NA:downloading:none")?.Percent == 95 &&
+            !direct.Progress.IncompleteVideo, "audio continues from video progress");
+        check(direct.Progress.Read("140:100000:100000:NA:NA:NA:finished:none")?.Percent == 99,
+            "100 percent reserved for validated MP4");
+        direct.ObserveError("ERROR: HTTP Error 403: Forbidden");
+        check(direct.CanRecover && direct.RecoverySelector()!.Contains("[height=2160][fps>=60][protocol^=m3u8]"),
+            "refresh expired media without lowering quality");
+
+        var hls = new YouTubeAttempt();
+        hls.Progress.ReadPlan("2160:25:m3u8_native+https:" + tracks.Replace("\"https\"", "\"m3u8_native\""));
+        check(hls.Progress.Read("401:712:712:200:0:1200:downloading:vp9")?.Percent == 0,
+            "712-byte initialization fragment is not the whole file");
+        check(hls.Progress.Read("401:712:712:50:12:1200:downloading:vp9")?.Percent is > 0 and < 1,
+            "known playlist uses completed fragments");
+        check(hls.Progress.Read("401:712:712:50:1:1200:downloading:vp9")?.Percent is > 0.8 and < 1,
+            "out-of-order fragment notifications do not rewind progress");
+        check(hls.Progress.Read("140:99999:100000:10000:NA:NA:downloading:none")?.Percent is null &&
+            hls.Progress.IncompleteVideo && hls.CanRecover, "audio alone cannot mask missing video");
+        check(hls.RecoverySelector()!.Contains("[height=2160][fps>=25][protocol=https]"),
+            "failed HLS prefers same-quality direct media");
+        var alternatives = hls.RecoverySelector()!.Split('/');
+        check(alternatives[0].StartsWith("bv*[ext=mp4]") && alternatives[1].StartsWith("bv[ext=webm]") &&
+            alternatives[1].Contains("[vcodec~='^(vp0?9|av01|av1)']") &&
+            alternatives.Take(2).All(s => s.EndsWith("[height=2160][fps>=25][protocol=https]+ba[ext=m4a]")),
+            "HLS recovery can also remux same-quality direct VP9 or AV1 without lowering fps");
+        var unknown = new YouTubeProgress();
+        var missing = new YouTubeAttempt();
+        missing.Progress.ReadPlan("2160:25:m3u8_native:[]");
+        missing.ObserveError("ERROR: ");
+        missing.ObserveError("[download] Got error: HTTP Error 404: Not Found. Giving up after 4 retries");
+        check(missing.CanRecover && missing.Failure(null, false).Message.Contains("分片"),
+            "multiline missing fragment error selects recovery");
+        var delayed = new YouTubeAttempt();
+        delayed.ObserveError("[download] Got error: HTTP Error 404: Not Found. Giving up after 4 retries");
+        delayed.Progress.ReadPlan("2160:25:m3u8_native:[]");
+        check(delayed.CanRecover && delayed.Failure(null, false).Message.Contains("分片"),
+            "HLS recovery survives stderr arriving before stdout");
+        var gone = new YouTubeAttempt();
+        gone.ObserveError("ERROR: Unable to download webpage: HTTP Error 404");
+        check(!gone.CanRecover, "missing page is not retried as a media segment");
+        unknown.ReadPlan("1080:30:m3u8_native:[]");
+        check(unknown.Read("96:712:712:1024:NA:NA:downloading:vp9")?.Percent is null,
+            "unknown fragment count never uses an individual fragment size");
+        check(unknown.Read("bad") is null, "malformed progress ignored");
+        unknown.Read("96:712:712:1024:0:1200:downloading:vp9");
+        check(unknown.Read("96:712:712:1024:NA:NA:finished:vp9")?.Percent is null && unknown.IncompleteVideo,
+            "init-only HLS track cannot report completion even without final counters");
+        var login = new YouTubeAttempt();
+        login.ObserveError("WARNING: HTTP Error 403");
+        login.ObserveError("ERROR: [youtube] Sign in to confirm you're not a bot.");
+        check(login.RequiresSignIn && !login.CanRecover && login.Failure(null, false).RequiresYouTubeSignIn,
+            "verification requires user action, not repeated anonymous requests");
+        var throttle = new YouTubeAttempt();
+        throttle.ObserveError("ERROR: fragment 3: HTTP Error 429");
+        check(!throttle.CanRecover, "no automatic retry loop after rate limiting");
+        var blocked = new YouTubeAttempt();
+        blocked.ObserveError("ERROR: This video is DRM protected");
+        check(!blocked.CanRecover && !blocked.RequiresSignIn, "protected content is not a connection error");
+
+        // Synthetic non-authentication preferences only. No browser profile or real accounts.
+        string path = Path.Combine(sandbox, "example.txt");
+        const string header = "# Netscape HTTP Cookie File\n";
+        string other = "example.org\tFALSE\t/\tTRUE\t0\tlocale\tfr\n";
+        string file = header + other + ".youtube.com\tTRUE\t/\tTRUE\t0\tlocale\ten\n";
+        File.WriteAllText(path, file);
+        string copy;
+        using (var session = YouTubeSession.Open(path)!)
+        {
+            copy = session.FileName;
+            var content = File.ReadAllText(copy);
+            check(content.Contains(".youtube.com") && !content.Contains("example.org"),
+                "one-job login file excludes other domains");
+        }
+        check(!File.Exists(copy) && File.ReadAllText(path) == file, "login copy removed, original file untouched");
+        File.WriteAllText(path, header + other);
+        try
+        {
+            using var unexpected = YouTubeSession.Open(path);
+            check(false, "unrelated login file should be rejected");
+        }
+        catch (DownloadException ex)
+        {
+            check(ex.RequiresYouTubeSignIn && !ex.Message.Contains(path), "invalid file retry does not expose paths");
+        }
+    }
+}

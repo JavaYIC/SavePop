@@ -4,22 +4,23 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
-namespace LuoDian.Core;
+namespace SavePop.Core;
 
-internal sealed class DownloadException(string message, bool retryLater = false) : Exception(message)
+internal sealed class DownloadException(string message, bool retryLater = false, bool requiresYouTubeSignIn = false)
+    : Exception(message)
 {
+    public bool RequiresYouTubeSignIn { get; } = requiresYouTubeSignIn;
     public bool RetryLater { get; } = retryLater;
 }
 
 internal sealed class VideoDownloader(string toolsDirectory)
 {
-    private const string TitlePrefix = "LUODIAN_TITLE:";
-    private const string FilePrefix = "LUODIAN_FILE:";
-    private const string ProgressPrefix = "LUODIAN_PROGRESS:";
-    private const string PostProcessPrefix = "LUODIAN_POSTPROCESS:";
-    private const string YouTubeFragmentConcurrency = "8";
+    private const string TitlePrefix = "SAVEPOP_TITLE:";
+    private const string FilePrefix = "SAVEPOP_FILE:";
+    private const string ProgressPrefix = "SAVEPOP_PROGRESS:";
+    private const string PostProcessPrefix = "SAVEPOP_POSTPROCESS:";
 
-    private static string[] GetSelectionArguments(int? maximumVideoHeight)
+    internal static string[] GetSelectionArguments(int? maximumVideoHeight, bool youtube = false, string? recovery = null)
     {
         var heightFilter = maximumVideoHeight is { } height
             ? FormattableString.Invariant($"[height<={height}]") : "";
@@ -27,8 +28,8 @@ internal sealed class VideoDownloader(string toolsDirectory)
         [
             "--ignore-config", "--no-plugin-dirs", "--no-playlist", "--no-colors",
             "--socket-timeout", "15", "--extractor-retries", "1", "--retries", "2",
-            "--format", $"bv*[ext=mp4]{heightFilter}+ba[ext=m4a]/b[ext=mp4]{heightFilter}",
-            "--format-sort", "res,fps,vbr,abr", "--format-sort-force"
+            "--format", recovery ?? $"bv*[ext=mp4]{heightFilter}+ba[ext=m4a]/b[ext=mp4]{heightFilter}",
+            "--format-sort", youtube ? "res,fps,proto,vbr,abr" : "res,fps,vbr,abr", "--format-sort-force"
         ];
     }
 
@@ -41,11 +42,12 @@ internal sealed class VideoDownloader(string toolsDirectory)
         : null;
 
     public async Task<string> DownloadAsync(Uri source, Guid id, DownloadPreferences preferences,
-        Action<string> updateTitle, Action<DownloadProgress> updateProgress, CancellationToken cancellationToken)
+        Action<string> updateTitle, Action<DownloadProgress> updateProgress, CancellationToken cancellationToken,
+        string? youTubeSessionFile = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var downloadsDirectory = preferences.DownloadsDirectory;
-        var scratch = Path.Combine(downloadsDirectory, ".luodian-work");
+        var scratch = SavePopStorage.ScratchDirectory(downloadsDirectory, id);
         var jobDirectory = Path.Combine(scratch, id.ToString("N"));
         var directWork = DirectMp4Downloader.IsDirectLink(source) ? Path.Combine(jobDirectory, "direct") : null;
         // A retry can follow a crash. Only the validated direct MP4 checkpoint is reusable.
@@ -85,7 +87,8 @@ internal sealed class VideoDownloader(string toolsDirectory)
                 throw new DownloadException(MissingVideoTools() ?? "视频工具不可用。");
 
             CreateScratchDirectory(work);
-            var selectionArguments = GetSelectionArguments(preferences.MaximumVideoHeight);
+            bool youtube = IsYouTube(source);
+            var selectionArguments = GetSelectionArguments(preferences.MaximumVideoHeight, youtube);
             if (BilibiliDownloader.IsVideoPage(source) &&
                 await BilibiliDownloader.TryDownloadAsync(source, ytDlp, ffmpeg, selectionArguments,
                     work, updateTitle, updateProgress, cancellationToken).ConfigureAwait(false) is { } fastFile
@@ -94,91 +97,30 @@ internal sealed class VideoDownloader(string toolsDirectory)
                 return published;
             }
 
-            updateProgress(new(DownloadStatus.Preparing));
-            var info = CreateToolStartInfo(ytDlp, work, selectionArguments);
-            foreach (var argument in new[]
+            using var session = YouTubeSession.Open(youtube ? youTubeSessionFile : null);
+            var attempt = youtube ? new YouTubeAttempt() : null;
+            try
             {
-                "--no-simulate", "--newline", "--progress", "--progress-delta", "0.25", "--windows-filenames",
-                "--fragment-retries", "2", "--ffmpeg-location", ffmpeg,
-                "--merge-output-format", "mp4", "--remux-video", "mp4",
-                "--output", "%(title).130B.%(ext)s",
-                "--print", "before_dl:" + TitlePrefix + "%(title)j",
-                "--print", "after_move:" + FilePrefix + "%(filepath)j",
-                "--progress-template", "download:" + ProgressPrefix
-                    + "%(progress.downloaded_bytes)s:%(progress.total_bytes,progress.total_bytes_estimate)s"
-                    + ":%(progress.speed)s:%(progress.eta)s:%(info.vcodec)s",
-                "--progress-template", "postprocess:" + PostProcessPrefix + "%(progress.postprocessor)s"
-            })
-            {
-                info.ArgumentList.Add(argument);
+                updateProgress(new(DownloadStatus.Preparing));
+                string? path = await RunDownloadAsync(source, ytDlp, ffmpeg, work, selectionArguments,
+                    preferences.MaximumVideoHeight, attempt, session, false, updateTitle, updateProgress,
+                    cancellationToken).ConfigureAwait(false);
+                return Complete(work, path);
             }
-            if (IsYouTube(source))
+            catch (DownloadException) when (attempt is { CanRecover: true })
             {
-                info.ArgumentList.Add("--downloader");
-                info.ArgumentList.Add("m3u8:native");
-                info.ArgumentList.Add("--concurrent-fragments");
-                info.ArgumentList.Add(YouTubeFragmentConcurrency);
-                info.ArgumentList.Add("--abort-on-unavailable-fragments");
+                cancellationToken.ThrowIfCancellationRequested();
+                updateProgress(new(DownloadStatus.Preparing, Detail: "连接中断，正在重新获取同画质视频…"));
+                await Task.Delay(800, cancellationToken).ConfigureAwait(false);
+                // A new codec or stream URL cannot safely resume a different attempt's partial files.
+                var retry = Path.Combine(work, "retry");
+                CreateScratchDirectory(retry);
+                var args = GetSelectionArguments(preferences.MaximumVideoHeight, true, attempt.RecoverySelector());
+                string? path = await RunDownloadAsync(source, ytDlp, ffmpeg, retry, args,
+                    preferences.MaximumVideoHeight, new YouTubeAttempt(), session, true, updateTitle, updateProgress,
+                    cancellationToken).ConfigureAwait(false);
+                return Complete(retry, path);
             }
-            if (FindTool("node.exe") is { } node)
-            {
-                info.ArgumentList.Add("--js-runtimes");
-                info.ArgumentList.Add("node:" + node);
-            }
-            info.ArgumentList.Add("--");
-            info.ArgumentList.Add(source.AbsoluteUri);
-
-            string? produced = null;
-            string? diagnostic = null;
-            var progressGate = new object();
-            bool postProcessing = false;
-
-            void ReportToolProgress(string line)
-            {
-                lock (progressGate)
-                {
-                    if (line.StartsWith(PostProcessPrefix, StringComparison.Ordinal))
-                    {
-                        var processor = line[PostProcessPrefix.Length..].Trim();
-                        if (processor is "Merger" or "FFmpegMerger" or "VideoRemuxer" or "FFmpegVideoRemuxer")
-                        {
-                            postProcessing = true;
-                            updateProgress(new(DownloadStatus.Merging, Detail: processor.Contains("Remuxer", StringComparison.Ordinal)
-                                ? "正在封装 MP4" : "正在合并音视频"));
-                        }
-                    }
-                    else if (!postProcessing && line.StartsWith(ProgressPrefix, StringComparison.Ordinal) &&
-                        ReadToolProgress(line[ProgressPrefix.Length..]) is { } progress)
-                    {
-                        updateProgress(progress);
-                    }
-                }
-            }
-
-            int exitCode = await RunToolAsync(info, line =>
-            {
-                if (line.StartsWith(TitlePrefix, StringComparison.Ordinal))
-                {
-                    if (ReadJsonString(line[TitlePrefix.Length..]) is { Length: > 0 } title)
-                        updateTitle(title);
-                }
-                else if (line.StartsWith(FilePrefix, StringComparison.Ordinal))
-                {
-                    produced = ReadJsonString(line[FilePrefix.Length..]);
-                }
-                else
-                {
-                    ReportToolProgress(line);
-                }
-            }, line =>
-            {
-                ReportToolProgress(line);
-                diagnostic = ErrorHint(line, preferences.MaximumVideoHeight) ?? diagnostic;
-            }, cancellationToken).ConfigureAwait(false);
-            if (exitCode != 0)
-                throw new DownloadException(diagnostic ?? $"视频下载失败（退出代码 {exitCode}）。");
-
-            return Complete(work, produced);
         }
         finally
         {
@@ -192,6 +134,111 @@ internal sealed class VideoDownloader(string toolsDirectory)
             }
             TryDeleteDirectory(jobDirectory, recursive: false);
         }
+    }
+
+    private async Task<string?> RunDownloadAsync(Uri source, string ytDlp, string ffmpeg, string work,
+        string[] selectionArguments, int? maximumHeight, YouTubeAttempt? attempt, YouTubeSession? session,
+        bool recovering, Action<string> updateTitle, Action<DownloadProgress> updateProgress, CancellationToken cancellationToken)
+    {
+        var info = CreateToolStartInfo(ytDlp, work, selectionArguments);
+        foreach (var argument in new[]
+        {
+            "--no-simulate", "--newline", "--progress", "--progress-delta", "0.25", "--windows-filenames",
+            "--fragment-retries", attempt is null ? "2" : "4", "--ffmpeg-location", ffmpeg,
+            "--merge-output-format", "mp4", "--remux-video", "mp4",
+            "--output", "%(title).130B.%(ext)s",
+            "--print", "before_dl:" + TitlePrefix + "%(title)j",
+            "--print", "after_move:" + FilePrefix + "%(filepath)j",
+            "--progress-template", "download:" + ProgressPrefix
+                + (attempt is not null ? YouTubeProgress.Template :
+                    "%(progress.downloaded_bytes)s:%(progress.total_bytes,progress.total_bytes_estimate)s"
+                    + ":%(progress.speed)s:%(progress.eta)s:%(info.vcodec)s"),
+            "--progress-template", "postprocess:" + PostProcessPrefix + "%(progress.postprocessor)s"
+        })
+        {
+            info.ArgumentList.Add(argument);
+        }
+        if (attempt is not null)
+        {
+            foreach (string option in new[]
+            {
+                "--print", YouTubeProgress.PlanTemplate, "--downloader", "m3u8:native",
+                "--concurrent-fragments", recovering ? "1" : "4", "--abort-on-unavailable-fragments",
+                "--abort-on-error", "--retry-sleep", "fragment:exp=0.5:3", "--retry-sleep", "http:linear=1:3"
+            }) info.ArgumentList.Add(option);
+            if (session is not null)
+            {
+                info.ArgumentList.Add("--cookies");
+                info.ArgumentList.Add(session.FileName);
+            }
+        }
+        if (FindTool("node.exe") is { } node)
+        {
+            info.ArgumentList.Add("--js-runtimes");
+            info.ArgumentList.Add("node:" + node);
+        }
+        info.ArgumentList.Add("--");
+        info.ArgumentList.Add(source.AbsoluteUri);
+
+        string? produced = null;
+        string? diagnostic = null;
+        var progressGate = new object();
+        bool postProcessing = false;
+
+        void ReportToolProgress(string line)
+        {
+            lock (progressGate)
+            {
+                if (attempt is not null && line.StartsWith(YouTubeProgress.PlanPrefix, StringComparison.Ordinal))
+                {
+                    attempt.Progress.ReadPlan(line[YouTubeProgress.PlanPrefix.Length..]);
+                }
+                else if (line.StartsWith(PostProcessPrefix, StringComparison.Ordinal))
+                {
+                    var processor = line[PostProcessPrefix.Length..].Trim();
+                    if (processor is "Merger" or "FFmpegMerger" or "VideoRemuxer" or "FFmpegVideoRemuxer")
+                    {
+                        postProcessing = true;
+                        updateProgress(new(DownloadStatus.Merging, Detail: processor.Contains("Remuxer", StringComparison.Ordinal)
+                            ? "正在封装 MP4" : "正在合并音视频"));
+                    }
+                }
+                else if (!postProcessing && line.StartsWith(ProgressPrefix, StringComparison.Ordinal))
+                {
+                    string data = line[ProgressPrefix.Length..];
+                    var progress = attempt is null ? ReadToolProgress(data) : attempt.Progress.Read(data);
+                    if (progress is not null) updateProgress(progress);
+                }
+            }
+        }
+
+        int exitCode = await RunToolAsync(info, line =>
+        {
+            if (line.StartsWith(TitlePrefix, StringComparison.Ordinal))
+            {
+                if (ReadJsonString(line[TitlePrefix.Length..]) is { Length: > 0 } title)
+                    updateTitle(title);
+            }
+            else if (line.StartsWith(FilePrefix, StringComparison.Ordinal))
+            {
+                produced = ReadJsonString(line[FilePrefix.Length..]);
+            }
+            else
+            {
+                ReportToolProgress(line);
+            }
+        }, line =>
+        {
+            ReportToolProgress(line);
+            attempt?.ObserveError(line);
+            diagnostic = ErrorHint(line, maximumHeight) ?? diagnostic;
+        }, cancellationToken).ConfigureAwait(false);
+        if (attempt is not null && (exitCode != 0 || attempt.Progress.IncompleteVideo))
+            throw attempt.Failure(diagnostic, session is not null);
+        if (exitCode != 0)
+            throw new DownloadException(diagnostic ?? $"视频下载失败（退出代码 {exitCode}）。");
+
+        return produced;
     }
 
     private static DownloadProgress? ReadToolProgress(string line)

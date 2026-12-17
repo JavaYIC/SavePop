@@ -1,66 +1,93 @@
-/* Hover animation adapted from the MIT-licensed Uiverse button credited in NOTICE.txt. */
+/* Adapted from the supplied FreeFrontend glass button. Kept inside the shadow root. */
+.neon {
+  --glow: #ff1f71;
+  position: relative;
+  display: flex;
+  width: 128px;
+  height: 38px;
+  pointer-events: none;
+}
+
+.neon::before,
+.neon::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 28px;
+  height: 9px;
+  border-radius: 10px;
+  background: var(--glow);
+  box-shadow:
+    0 0 5px var(--glow),
+    0 0 15px var(--glow),
+    0 0 30px var(--glow),
+    0 0 60px var(--glow);
+  transition: width .5s ease .2s, height .5s ease .2s, border-radius .5s ease .2s,
+    top .5s ease .2s, bottom .5s ease .2s;
+}
+
+.neon::before { bottom: -4px; }
+.neon::after { top: -4px; }
+
+.neon:is(:hover, :focus-within)::before,
+.neon:is(:hover, :focus-within)::after {
+  width: 80%;
+  height: 50%;
+  border-radius: 30px;
+}
+
+.neon:is(:hover, :focus-within)::before { bottom: 0; }
+.neon:is(:hover, :focus-within)::after { top: 0; }
+
 .download {
   appearance: none;
+  box-sizing: border-box;
   position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 9px;
-  min-width: 128px;
-  height: 37px;
+  gap: 7px;
+  width: 100%;
+  height: 100%;
+  margin: 0;
   padding: 0 10px;
   overflow: hidden;
   pointer-events: auto;
   cursor: pointer;
-  color: #241d05;
-  background: hsl(49deg 98% 60%);
-  border: 2px solid #181818;
-  border-radius: 50px;
-  box-shadow: 0 2px 5px rgb(0 0 0 / 20%);
-  font: 700 16px/1 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  color: white;
+  /* Tint the glass so the label stays readable on light video frames. */
+  background: linear-gradient(rgb(255 255 255 / 5%), transparent), rgb(18 13 32 / 48%);
+  backdrop-filter: blur(15px);
+  border: 0;
+  border-block: 1px solid rgb(255 255 255 / 16%);
+  border-radius: 30px;
+  box-shadow: 0 10px 15px rgb(0 0 0 / 25%);
+  font: 600 15px/1 "Roboto", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
   letter-spacing: 1px;
-  text-shadow: 0 1px rgb(255 255 255 / 45%);
-  transition: transform 240ms ease-out;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 50%);
+  transition: letter-spacing .5s ease;
 }
 
-.download:active {
-  transform: scale(.9);
-  transition-duration: 100ms;
+.download::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 50%;
+  background: linear-gradient(to left, rgb(255 255 255 / 15%), transparent);
+  transform: skewX(45deg);
+  transition: transform .5s ease;
+  pointer-events: none;
 }
 
+.download:is(:hover, :focus-visible) { letter-spacing: 3px; }
+.download:is(:hover, :focus-visible)::before { transform: skewX(45deg) translateX(260%); }
+.download:active { background-color: rgb(18 13 32 / 64%); }
 .download:focus-visible {
   outline: 2px solid white;
   outline-offset: 2px;
-  box-shadow: 0 0 0 6px #1c2024;
-}
-
-.download svg, .play, .now {
-  transition: transform 240ms ease-out;
-}
-
-.download svg { z-index: 1; }
-
-.play { transition-delay: 100ms; }
-
-.now {
-  position: absolute;
-  left: 0;
-  z-index: 2;
-  transform: translateX(-110%);
-}
-
-.download:is(:hover, :focus-visible) svg {
-  transform: scale(3) translate(50%);
-}
-
-.download:is(:hover, :focus-visible) .now {
-  transform: translateX(10px);
-  transition-delay: 100ms;
-}
-
-.download:is(:hover, :focus-visible) .play {
-  transform: translateX(240%);
-  transition-delay: 100ms;
+  box-shadow: 0 0 0 5px #1c2024;
 }
 
 .feedback {
@@ -68,13 +95,12 @@
   inset: 0;
   display: grid;
   place-items: center;
-  color: #201900;
   font-size: 13px;
   letter-spacing: 0;
-  text-shadow: none;
+  white-space: nowrap;
 }
 
-.download:is([data-state="pending"], [data-state="success"], [data-state="error"]) :is(svg, .now, .play) {
+.download:is([data-state="pending"], [data-state="success"], [data-state="error"]) :is(svg, .label) {
   visibility: hidden;
 }
 
@@ -83,7 +109,7 @@
 
 .explanation:not(:empty) {
   position: absolute;
-  top: calc(100% + 8px);
+  top: calc(100% + 12px);
   right: 0;
   width: max-content;
   box-sizing: border-box;
@@ -99,9 +125,14 @@
 
 .explanation.above:not(:empty) {
   top: auto;
-  bottom: calc(100% + 8px);
+  bottom: calc(100% + 12px);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .download, .download * { transition: none; }
+  .neon::before, .neon::after, .download, .download::before { transition: none; }
+}
+
+@media (forced-colors: active) {
+  .neon::before, .neon::after, .download::before { display: none; }
+  .download { border: 1px solid ButtonText; background: ButtonFace; color: ButtonText; }
 }

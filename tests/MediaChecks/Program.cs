@@ -2,13 +2,14 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using LuoDian.Core;
+using SavePop.Core;
 
 // Offline. Run from the repo with dotnet run --project tests/MediaChecks -- .local/app/tools/ffmpeg.exe
 var ffmpeg = args.Length == 1 ? Path.GetFullPath(args[0]) : "ffmpeg";
 var sandbox = Directory.CreateTempSubdirectory("SavePop-media-");
 try
 {
+    YouTubeChecks.Run(sandbox.FullName, Check);
     var setup = new ProcessStartInfo(ffmpeg)
     {
         WorkingDirectory = sandbox.FullName,

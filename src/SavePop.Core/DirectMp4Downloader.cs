@@ -8,7 +8,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
-namespace LuoDian.Core;
+namespace SavePop.Core;
 
 internal static class DirectMp4Downloader
 {

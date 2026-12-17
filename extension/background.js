@@ -2,7 +2,7 @@
 
 importScripts("media-target.js");
 
-const host = "com.luodian.download";
+const host = "com.savepop.download";
 
 function hostError(error) {
   const message = String(error?.message || error);
@@ -16,7 +16,7 @@ async function forward(message) {
   if (message?.action === "ping") {
     request = { action: "ping" };
   } else if (message?.action === "download") {
-    const url = LuoDianMedia.webUrl(message.url);
+    const url = SavePopMedia.webUrl(message.url);
     if (!url) return { ok: false, error: "没有识别到有效的视频网址" };
     request = { action: "download", url: url.href };
     // A bare media page may display the signed URL itself as its document title.

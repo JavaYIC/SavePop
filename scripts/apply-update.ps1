@@ -7,16 +7,16 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $files = @(
-    'LuoDian.App.exe'
-    'LuoDian.App.dll'
-    'LuoDian.App.deps.json'
-    'LuoDian.App.runtimeconfig.json'
-    'LuoDian.Host.exe'
-    'LuoDian.Host.dll'
-    'LuoDian.Host.deps.json'
-    'LuoDian.Host.runtimeconfig.json'
-    'LuoDian.Core.dll'
-    'LuoDian.Protocol.dll'
+    'SavePop.exe'
+    'SavePop.dll'
+    'SavePop.deps.json'
+    'SavePop.runtimeconfig.json'
+    'SavePop.Host.exe'
+    'SavePop.Host.dll'
+    'SavePop.Host.deps.json'
+    'SavePop.Host.runtimeconfig.json'
+    'SavePop.Core.dll'
+    'SavePop.Protocol.dll'
     'apply-update.ps1'
 )
 
@@ -112,20 +112,20 @@ try {
     if ((Test-Path -LiteralPath $ready) -or (Test-Path -LiteralPath $appReady)) {
         throw 'This update has already been started.'
     }
-    $app = Join-Path $install 'LuoDian.App.exe'
+    $app = Join-Path $install 'SavePop.exe'
     $parentProcess = [Diagnostics.Process]::GetProcessById($ParentPid)
     $null = $parentProcess.Handle
     if ($parentProcess.MainModule.FileName -ne $app) {
         throw 'The update request did not come from this SavePop installation.'
     }
 
-    $updaterLock = [Threading.Mutex]::new($false, 'Local\LuoDian.Update.v1')
+    $updaterLock = [Threading.Mutex]::new($false, 'Local\SavePop.Update.v1')
     $ownsUpdater = Enter-UpdateMutex $updaterLock 0
     if (!$ownsUpdater) { throw 'SavePop update already running.' }
     foreach ($name in $files) {
         Assert-RegularItem (Join-Path $payload $name) $false
     }
-    $expectedVersion = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $payload 'LuoDian.App.dll')).Version
+    $expectedVersion = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $payload 'SavePop.dll')).Version
 
     [IO.File]::WriteAllText($ready, 'ready')
     $sentReady = $true
@@ -135,7 +135,7 @@ try {
     $parentExited = $true
 
     # The app uses this same mutex. A browser request cannot start it halfway through the swap.
-    $desktopLock = [Threading.Mutex]::new($false, 'Local\LuoDian.Desktop.v1')
+    $desktopLock = [Threading.Mutex]::new($false, 'Local\SavePop.Desktop.v1')
     $ownsDesktop = Enter-UpdateMutex $desktopLock 5000
     if (!$ownsDesktop) { throw 'SavePop restarted before the update could begin.' }
 

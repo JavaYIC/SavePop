@@ -1,13 +1,22 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-// Usage: node tests/browser-smoke.mjs [loopback fixture URL] [browser executable]
-const fixture = new URL(process.argv[2] || "http://127.0.0.1:8769/fixture.html");
+// Usage: node tests/browser-smoke.mjs [--hover-only | loopback fixture URL] [browser executable]
+const hoverOnly = process.argv[2] === "--hover-only";
+const server = hoverOnly && createServer((_, response) => {
+  response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+  response.end(`<!doctype html><style>body{margin:64px;min-height:1500px}
+    video{background:#37314b;display:block}</style><video width="480" height="270"></video>`);
+});
+if (server) await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+const fixture = server ? new URL(`http://127.0.0.1:${server.address().port}/fixture.html`)
+  : new URL(process.argv[2] || "http://127.0.0.1:8769/fixture.html");
 assert.equal(fixture.protocol, "http:");
 assert.equal(fixture.hostname, "127.0.0.1", "Use only a local, synthetic video fixture");
 
@@ -17,8 +26,10 @@ const executable = process.argv[3] || path.join(
 );
 const extension = fileURLToPath(new URL("../extension", import.meta.url));
 const temp = path.resolve(tmpdir());
-const profile = await mkdtemp(path.join(temp, "luodian-browser-test-"));
+const profile = await mkdtemp(path.join(temp, "savepop-browser-test-"));
 const browser = spawn(executable, [
+  // Keep the headless process attached so cleanup also works when Edge has a launcher.
+  ...(path.basename(executable).toLowerCase() === "msedge.exe" ? ["--edge-skip-compat-layer-relaunch"] : []),
   "--headless=new",
   "--disable-gpu",
   "--no-first-run",
@@ -112,51 +123,76 @@ try {
     return response.result.value;
   }
 
-  await waitFor(() => evaluate('Boolean(document.querySelector("[data-luodian-floating]"))'), "the extension content script");
+  await waitFor(() => evaluate('Boolean(document.querySelector("[data-savepop-floating]"))'), "the extension content script");
+  await cdp.send("Emulation.setEmulatedMedia", { features: [
+    { name: "prefers-reduced-motion", value: "no-preference" }
+  ] });
   const player = await waitFor(() => evaluate(`(() => {
     const box = document.querySelector("video")?.getBoundingClientRect();
     return box?.width > 150 && box.height > 84 ? { x: box.left + 24, y: box.top + 36 } : null;
   })()`), "a visible video in the fixture");
-  await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...player });
-
   const readButton = `(() => {
-    const panel = document.querySelector("[data-luodian-floating]");
+    const panel = document.querySelector("[data-savepop-floating]");
     const button = panel.shadowRoot.querySelector("button");
+    const rail = getComputedStyle(button.parentElement, "::before");
     const box = panel.getBoundingClientRect();
     return { visible: panel.style.visibility === "visible", x: box.left + box.width / 2,
       y: box.top + box.height / 2, state: button.dataset.state || "", detail: button.title,
-      background: getComputedStyle(button).backgroundColor };
+      glow: rail.backgroundColor, rail: parseFloat(rail.width),
+      glass: getComputedStyle(button).backdropFilter, spacing: getComputedStyle(button).letterSpacing };
   })()`;
+  const move = (x, y) => cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  const hidden = () => waitFor(async () => !(await evaluate(readButton)).visible, "the button to hide");
+  assert.equal((await evaluate(readButton)).visible, false, "hidden before the first hover");
+  await move(player.x, player.y);
   const button = await waitFor(async () => {
     const value = await evaluate(readButton);
     return value.visible && value;
   }, "the floating download button");
-  assert.equal(button.background, "rgb(253, 216, 53)", "yellow shadow stylesheet loaded");
+  assert.equal(button.glow, "rgb(255, 31, 113)", "pink light behind the glass");
+  assert.equal(button.glass, "blur(15px)");
 
   const { x, y } = button;
-  await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-  await delay(550);
-  const hover = await evaluate(readButton);
+  await move(x, y);
+  const hover = await waitFor(async () => {
+    const value = await evaluate(readButton);
+    return value.visible && value.rail > button.rail && value.spacing === "3px" && value;
+  }, "the neon hover animation");
   assert.equal(hover.x, x, "hover does not move the button");
   assert.equal(hover.y, y, "hover does not move the button");
 
-  await evaluate('document.querySelector("[data-luodian-floating]").shadowRoot.querySelector("button").click()');
+  await evaluate('document.querySelector("[data-savepop-floating]").shadowRoot.querySelector("button").click()');
   assert.equal((await evaluate(readButton)).state, "", "untrusted click ignored");
 
-  const click = { x, y, button: "left", clickCount: 1 };
-  await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...click });
-  await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...click });
-  const result = await waitFor(async () => {
-    const value = await evaluate(readButton);
-    return ["success", "error"].includes(value.state) && value;
-  }, "desktop bridge acknowledgement", 15000);
-  assert.equal(result.state, "success", result.detail);
-  assert.equal(result.detail, "已交给 SavePop");
-  console.log(`Browser extension accepted a real click and received native acknowledgement (${path.basename(executable)}).`);
+  if (hoverOnly) {
+    await move(16, 16);
+    await hidden();
+    await move(player.x, player.y);
+    await waitFor(async () => (await evaluate(readButton)).visible, "hover to restore the button");
+    await evaluate("scrollTo(0, 420)");
+    await hidden();
+    await evaluate("scrollTo(0, 0)");
+    await waitFor(async () => (await evaluate(readButton)).visible, "the player to return beneath the pointer");
+    await evaluate("document.querySelector('video').remove()");
+    await hidden();
+    console.log(`Hover, glass animation, exit, scroll and removal passed (${path.basename(executable)}).`);
+  } else {
+    const click = { x, y, button: "left", clickCount: 1 };
+    await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...click });
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...click });
+    const result = await waitFor(async () => {
+      const value = await evaluate(readButton);
+      return ["success", "error"].includes(value.state) && value;
+    }, "desktop bridge acknowledgement", 15000);
+    assert.equal(result.state, "success", result.detail);
+    assert.equal(result.detail, "已交给 SavePop");
+    console.log(`Browser extension accepted a real click and received native acknowledgement (${path.basename(executable)}).`);
+  }
 } finally {
+  if (server) server.close();
   cdp?.close();
   if (browser.pid && browser.exitCode === null) browser.kill();
-  if (path.dirname(profile) === temp && path.basename(profile).startsWith("luodian-browser-test-")) {
+  if (path.dirname(profile) === temp && path.basename(profile).startsWith("savepop-browser-test-")) {
     await rm(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});
   }
 }

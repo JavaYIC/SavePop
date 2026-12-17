@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace LuoDian.Core;
+namespace SavePop.Core;
 
 internal static class BilibiliDownloader
 {

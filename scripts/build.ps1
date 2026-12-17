@@ -19,8 +19,8 @@ $dotnet = if (Test-Path -LiteralPath $localSdk -PathType Leaf) {
     (Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 }
 
-$appNames = 'LuoDian.App', 'LuoDian.Host'
-foreach ($appName in $appNames) {
+# Both generations of the desktop app can lock shared libraries during a rebuild.
+foreach ($appName in 'SavePop', 'SavePop.Host', 'LuoDian.App', 'LuoDian.Host') {
     $publishedExecutable = Join-Path $appDirectory "$appName.exe"
     if (Get-Process -Name $appName -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -ieq $publishedExecutable }) {
@@ -69,7 +69,7 @@ try {
         throw "A .NET 10 SDK is required. Install it at $localSdk or put it on PATH."
     }
 
-    foreach ($appName in $appNames) {
+    foreach ($appName in 'SavePop.App', 'SavePop.Host') {
         $project = Join-Path $projectDirectory "src\$appName\$appName.csproj"
         & $dotnet restore $project --configfile (Join-Path $PSScriptRoot 'NuGet.Config') @restoreSettings
         if ($LASTEXITCODE -ne 0) {
@@ -92,5 +92,5 @@ try {
     $env:NUGET_PACKAGES = $previousPackages
 }
 
-Write-Output "Desktop executable: $(Join-Path $appDirectory 'LuoDian.App.exe')"
-Write-Output "Edge bridge: $(Join-Path $appDirectory 'LuoDian.Host.exe')"
+Write-Output "Desktop executable: $(Join-Path $appDirectory 'SavePop.exe')"
+Write-Output "Edge bridge: $(Join-Path $appDirectory 'SavePop.Host.exe')"

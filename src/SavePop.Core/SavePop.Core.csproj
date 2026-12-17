@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\LuoDian.Protocol\LuoDian.Protocol.csproj" />
+    <InternalsVisibleTo Include="MediaChecks" />
+    <ProjectReference Include="..\SavePop.Protocol\SavePop.Protocol.csproj" />
   </ItemGroup>
 </Project>

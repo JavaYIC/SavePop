@@ -1,8 +1,8 @@
 using System.IO.Pipes;
 using System.Text.Json;
-using LuoDian.Protocol;
+using SavePop.Protocol;
 
-namespace LuoDian.Core;
+namespace SavePop.Core;
 
 public sealed class PipeServer : IAsyncDisposable
 {

@@ -6,6 +6,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/LuoDian.Core/LuoDian.Core.csproj" />
+    <ProjectReference Include="../../src/SavePop.Core/SavePop.Core.csproj" />
   </ItemGroup>
 </Project>

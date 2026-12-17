@@ -2,7 +2,7 @@
   "use strict";
 
   const panel = document.createElement("div");
-  panel.dataset.luodianFloating = "";
+  panel.dataset.savepopFloating = "";
   panel.lang = "zh-CN";
   panel.dir = "ltr";
   Object.assign(panel.style, {
@@ -19,6 +19,8 @@
   const styles = document.createElement("link");
   styles.rel = "stylesheet";
   styles.href = chrome.runtime.getURL("floating.css");
+  const frame = document.createElement("div");
+  frame.className = "neon";
   const button = document.createElement("button");
   const downloadLabel = "用 SavePop 下载 MP4";
   button.type = "button";
@@ -26,28 +28,27 @@
   button.title = downloadLabel;
   button.setAttribute("aria-label", button.title);
   button.innerHTML = `
-    <span class="now" aria-hidden="true">NOW</span>
-    <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
       <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" fill="none" stroke="currentColor"
         stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
-    <span class="play" aria-hidden="true">下载</span>
+    <span class="label" aria-hidden="true">下载</span>
     <span class="feedback" aria-live="polite"></span>`;
   const feedback = button.querySelector(".feedback");
   const explanation = document.createElement("span");
   explanation.className = "explanation";
   explanation.setAttribute("role", "alert");
-  root.append(styles, button, explanation);
+  frame.append(button);
+  root.append(styles, frame, explanation);
   document.documentElement.append(panel);
 
   const videos = document.getElementsByTagName("video");
   let styled = false;
   let player = null;
-  let showingDetailPage = false;
   let lastAddress = "";
   let cachedSelectors = null;
   let pointer = null;
-  let pointingAtPanel = false;
+  let feedbackFor = null;
   let requestedFrame = 0;
   let resetTimer = 0;
   let state = "";
@@ -66,7 +67,7 @@
     if (!media?.isConnected) return null;
     const video = videoIn(media);
     if (video?.mediaKeys) return null;
-    const url = LuoDianMedia.downloadAddress(location.href, video?.currentSrc || video?.src);
+    const url = SavePopMedia.downloadAddress(location.href, video?.currentSrc || video?.src);
     return url ? { url, title: document.title } : null;
   }
 
@@ -80,7 +81,7 @@
   }
 
   function selectorsForPage() {
-    const page = LuoDianMedia.videoPage(location.href);
+    const page = SavePopMedia.videoPage(location.href);
     if (page?.startsWith("https://www.youtube.com/watch?v=")) {
       return location.pathname.startsWith("/shorts/")
         ? ["ytd-reel-video-renderer[is-active] #movie_player", "#shorts-player"]
@@ -91,19 +92,6 @@
       return [".bpx-player-video-area", ".bpx-player-container", "#bilibili-player", "#playerWrap"];
     }
     return null;
-  }
-
-  function detailPlayer(selectors) {
-    // The player's container can have a layout before the video itself is ready.
-    let waitingForLayout = null;
-    for (const selector of selectors) {
-      const candidate = document.querySelector(selector);
-      if (!candidate) continue;
-      const box = candidate.getBoundingClientRect();
-      if (box.width >= 150 && box.height >= 84) return candidate;
-      waitingForLayout ??= candidate;
-    }
-    return waitingForLayout;
   }
 
   function setPlayer(next) {
@@ -124,10 +112,28 @@
 
   function underPointer() {
     if (!pointer) return null;
-    if (atPointer(pointer.direct)) return pointer.direct;
-    if (atPointer(player)) return player;
+    // Hit-test again after scrolling or a player swap, even without a mouse move.
+    let hit = document.elementFromPoint(pointer.x, pointer.y);
+    if (hit === panel) {
+      hit = document.elementsFromPoint(pointer.x, pointer.y).find(node => node !== panel);
+    }
+    if (!hit) return null;
+
+    // A poster or playback control may be under the cursor before a video exists.
+    const selectors = detailPlayerSelectors();
+    if (selectors) {
+      for (const selector of selectors) {
+        const container = hit.closest(selector);
+        if (atPointer(container)) return container;
+      }
+      return null;
+    }
+
+    if (hit instanceof HTMLVideoElement) return atPointer(hit) ? hit : null;
     for (const media of videos) {
-      if (atPointer(media)) return media;
+      // Custom controls often sit beside the video inside the player.
+      if (atPointer(media) && (hit.contains(media) ||
+          (media.parentElement !== document.body && media.parentElement?.contains(hit)))) return media;
     }
     return null;
   }
@@ -143,11 +149,11 @@
     const top = Math.max(box.top, 0);
     const left = Math.max(box.left, 0);
     const bottom = Math.min(box.bottom, viewport.clientHeight);
-    if (right - left < panel.offsetWidth + 20 || bottom - top < 48) {
+    if (right - left < panel.offsetWidth + 20 || bottom - top < panel.offsetHeight + 18) {
       panel.style.visibility = "hidden";
       return;
     }
-    panel.style.transform = `translate(${Math.round(right - panel.offsetWidth - 10)}px, ${Math.round(top + 10)}px)`;
+    panel.style.transform = `translate(${Math.round(right - panel.offsetWidth - 10)}px, ${Math.round(top + 14)}px)`;
     if (state === "error") {
       explanation.style.maxWidth = `${Math.min(270, right - 20)}px`;
       explanation.classList.toggle("above", top + 156 > viewport.clientHeight && top > 120);
@@ -159,44 +165,45 @@
     if (requestedFrame) return;
     requestedFrame = requestAnimationFrame(() => {
       requestedFrame = 0;
-      const selectors = detailPlayerSelectors();
-      if (selectors) {
-        setPlayer(detailPlayer(selectors));
-      } else if (showingDetailPage || (!pointingAtPanel && !state && !button.matches(":focus-visible"))) {
-        setPlayer(underPointer());
+      const next = underPointer();
+      if (state && next && next !== feedbackFor) {
+        if (state === "pending") {
+          panel.style.visibility = "hidden";
+          return;
+        }
+        showState("", "", downloadLabel);
       }
-      showingDetailPage = Boolean(selectors);
+      setPlayer(next);
       place();
     });
   }
 
   addEventListener("pointermove", event => {
-    if (event.pointerType === "touch") return;
-    if (detailPlayerSelectors()) return;
-    if (!player && !videos.length) {
-      pointer = { x: event.clientX, y: event.clientY };
-      return;
-    }
-    const path = event.composedPath();
-    pointingAtPanel = path.includes(panel);
-    pointer = { x: event.clientX, y: event.clientY, direct: path.find(node => node instanceof HTMLVideoElement) };
-    refreshSoon();
+    if (!event.isTrusted || event.pointerType === "touch") return;
+    pointer = { x: event.clientX, y: event.clientY };
+    if (player || videos.length || detailPlayerSelectors()) refreshSoon();
   }, { capture: true, passive: true });
 
-  button.addEventListener("blur", refreshSoon);
+  function clearPointer() {
+    pointer = null;
+    setPlayer(null);
+    panel.style.visibility = "hidden";
+  }
 
   addEventListener("pointerout", event => {
-    if (event.relatedTarget || !pointer) return;
-    pointingAtPanel = false;
-    pointer = null;
-    refreshSoon();
+    if (!event.relatedTarget || event.relatedTarget instanceof HTMLIFrameElement) clearPointer();
   }, { capture: true, passive: true });
+  addEventListener("pointercancel", clearPointer, true);
+  addEventListener("blur", clearPointer);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearPointer();
+  });
 
   addEventListener("scroll", refreshSoon, { capture: true, passive: true });
   addEventListener("resize", refreshSoon);
   addEventListener("pageshow", refreshSoon);
   document.addEventListener("yt-navigate-finish", refreshSoon);
-  addEventListener("pagehide", () => { panel.style.visibility = "hidden"; });
+  addEventListener("pagehide", clearPointer);
   document.addEventListener("fullscreenchange", () => {
     const container = document.fullscreenElement;
     (container && !(container instanceof HTMLVideoElement) ? container : document.documentElement).append(panel);
@@ -205,7 +212,7 @@
 
   // The hovered video can be recreated during SPA navigation without new pointer events.
   const observer = new MutationObserver(() => {
-    if (player || detailPlayerSelectors() || (pointer && videos.length)) refreshSoon();
+    if (pointer && (player || videos.length || detailPlayerSelectors())) refreshSoon();
   });
   observer.observe(document.documentElement, { childList: true, subtree: true });
   document.addEventListener("encrypted", refreshSoon, true);
@@ -221,7 +228,8 @@
     button.setAttribute("aria-label", detail);
     feedback.textContent = label;
     explanation.textContent = next === "error" ? detail : "";
-    if (next === "error") refreshSoon();
+    if (!next) feedbackFor = null;
+    if (next === "error" || next === "success") refreshSoon();
     if (next !== "pending" && next) {
       resetTimer = setTimeout(() => {
         showState("", "", downloadLabel);
@@ -235,6 +243,7 @@
     event.preventDefault();
     event.stopPropagation();
     if (state === "pending" || state === "success") return;
+    feedbackFor = player;
     const media = information(player);
     if (!media) {
       showState("error", "无法识别", "没有识别到可下载的视频");
@@ -259,7 +268,7 @@
         if (media) break;
       }
     }
-    const page = !media && !videos.length && LuoDianMedia.videoPage(location.href);
+    const page = !media && !videos.length && SavePopMedia.videoPage(location.href);
     respond(media || (page ? { url: page, title: document.title } : null));
     return false;
   });
